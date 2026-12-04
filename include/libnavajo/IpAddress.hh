@@ -20,6 +20,7 @@
 #include <string>
 #include <sstream>
 #include <string.h>
+#include <stdint.h>
 
 
 #ifdef WIN32
@@ -42,6 +43,7 @@
 
 #else
 
+#include <pthread.h>
 #include <netdb.h>
 #include <arpa/inet.h>
 
@@ -74,97 +76,105 @@ class IpAddress
   IP ip;
   u_int8_t ipversion;
 
-  inline void init() { ipversion=0; memset (ip.v6.s6_addr, 0, INET6_ADDRLEN); };
+  inline void init() { ipversion=0; memset(&ip, 0, sizeof ip); };
 
   IpAddress() { init(); };
+  IpAddress(const IpAddress&) = default;
 
-  IpAddress(const in_addr_t &addrIPv4) :
-	  ipversion(4) { ip.v4=addrIPv4; };
-
-  IpAddress(const in6_addr &addrIPv6) :
-	  ipversion(6) { memcpy ((void*)&(ip.v6), (void*)(&addrIPv6), INET6_ADDRLEN); };
+  IpAddress(const in_addr_t &addrIPv4) { *this = addrIPv4; };
+  IpAddress(const in6_addr &addrIPv6) { *this = addrIPv6; };
 
   IpAddress(const std::string& value)
   {
     init();
-    if ( index(value.c_str(), ':') != NULL ) // IPv6
+    if (value.find('\0') != std::string::npos) return;
+    if (value.find(':') != std::string::npos)
     {
-      struct sockaddr_in6 tmp;
-      if ( inet_pton(AF_INET6, value.c_str(), &(tmp.sin6_addr)) == 0 )
-        return ;
-      *this = tmp.sin6_addr;
+      struct in6_addr tmp;
+      if (inet_pton(AF_INET6, value.c_str(), &tmp) == 1)
+        *this = tmp;
     }
-    else // IPv4
+    else
     {
       struct in_addr tmp;
-      if ( inet_pton(AF_INET, value.c_str(), &tmp) == 0 )
-        return ;
-
-      *this = tmp.s_addr;
+      if (inet_pton(AF_INET, value.c_str(), &tmp) == 1)
+        *this = tmp.s_addr;
     }
   }
 
   inline bool isNull() const { return ipversion == 0; };
 
-  inline IpAddress& operator= (const in_addr_t &addrIPv4) { this->ipversion=4; this->ip.v4=addrIPv4; return *this; };
-  inline IpAddress& operator= (const in6_addr &addrIPv6) { this->ipversion=6; memcpy ((void*)&(ip.v6), (void*)(&addrIPv6), INET6_ADDRLEN); return *this; };
-  inline IpAddress& operator= (const IpAddress& i) { if (i.ipversion == 4) *this=i.ip.v4; else *this=i.ip.v6; return *this;};
-
-  inline bool operator== (IpAddress const &ipA) const
+  inline IpAddress& operator=(const in_addr_t &addrIPv4)
   {
-    if (ipA.ipversion != this->ipversion) return false;
+    // Copy first: the argument may alias our own union.
+    const in_addr_t value = addrIPv4;
+    memset(&ip, 0, sizeof ip);
+    ip.v4 = value;
+    ipversion = 4;
+    return *this;
+  };
 
-    if (this->ipversion == 4) return this->ip.v4 == ipA.ip.v4;
+  inline IpAddress& operator=(const in6_addr &addrIPv6)
+  {
+    const in6_addr value = addrIPv6;
+    ip.v6 = value;
+    ipversion = 6;
+    return *this;
+  };
 
-    if (this->ipversion != 6)
-      return false;
+  inline IpAddress& operator=(const IpAddress& i)
+  {
+    if (this != &i)
+    {
+      ip = i.ip;
+      ipversion = i.ipversion;
+    }
+    return *this;
+  };
 
-    // IPv6
-    int i=INET6_ADDRLEN-1;
-    for (; i>=0 && (ipA.ip.v6.s6_addr[i] == this->ip.v6.s6_addr[i]); i--);
-    return i<0;
+  inline bool operator==(const IpAddress& A) const
+  {
+    if (ipversion != A.ipversion) return false;
+    if (ipversion == 4) return ip.v4 == A.ip.v4;
+    if (ipversion == 6)
+      return memcmp(ip.v6.s6_addr, A.ip.v6.s6_addr, INET6_ADDRLEN) == 0;
+    // Undefined addresses are equivalent, consistently with operator<.
+    return true;
   };
 
   bool operator<(const IpAddress& A) const
   {
-    if (A.ipversion != ipversion)
-      return ipversion < A.ipversion;
+    if (ipversion != A.ipversion) return ipversion < A.ipversion;
+    if (ipversion == 4) return ip.v4 < A.ip.v4;
+    if (ipversion != 6) return false;
 
-    if (ipversion == 4)
-      return ip.v4 < A.ip.v4;
-
-    if (ipversion != 6)
-      return false;
-
-    int i=INET6_ADDRLEN-1;
-    for (; i>=0 && (ip.v6.s6_addr[ i ] == A.ip.v6.s6_addr[ i ]); i--);
-    if (i < 0)
-      return false; // same Ip address
-    else
-	    return ip.v6.s6_addr[ i ] < A.ip.v6.s6_addr[ i ] ;
+    // Preserve the historical reverse-byte IPv6 ordering (map/TopN keys).
+    for (int i=INET6_ADDRLEN-1; i>=0; --i)
+      if (ip.v6.s6_addr[i] != A.ip.v6.s6_addr[i])
+        return ip.v6.s6_addr[i] < A.ip.v6.s6_addr[i];
+    return false;
   };
 
   inline bool isUndef() const { return ipversion == 0; };
 
   inline std::string str() const
   {
-    std::string res="";
+    char ipStr[INET6_ADDRSTRLEN];
     if (ipversion == 4)
     {
       struct in_addr iplocal;
-      iplocal.s_addr=ip.v4;
-      res+=inet_ntoa(iplocal);
+      iplocal.s_addr = ip.v4;
+      if (inet_ntop(AF_INET, &iplocal, ipStr, sizeof ipStr) == NULL)
+        return "ERROR !";
+    }
+    else if (ipversion == 6)
+    {
+      if (inet_ntop(AF_INET6, &ip.v6, ipStr, sizeof ipStr) == NULL)
+        return "ERROR !";
     }
     else
-    { // IPv6
-      char ipStr[INET6_ADDRSTRLEN];
-      if (inet_ntop(AF_INET6, &(ip.v6), ipStr, INET6_ADDRSTRLEN ) == NULL)
-        res+="ERROR !";
-      else
-        res+=ipStr;
-    }
-
-    return res;
+      return ipversion == 0 ? "::" : "ERROR !"; // Preserve undefined formatting.
+    return std::string(ipStr);
   };
 
   static pthread_mutex_t resolvIP_mutex;
@@ -172,8 +182,10 @@ class IpAddress
   inline bool snresolve( char *hname, const size_t maxlength) const
   {
     int   error = 0;
-    struct sockaddr_in sin;
-    struct sockaddr_in6 sin6;
+    if (!hname || maxlength == 0 || (ipversion != 4 && ipversion != 6))
+      return false;
+    struct sockaddr_in sin = {};
+    struct sockaddr_in6 sin6 = {};
 
     pthread_mutex_lock( &resolvIP_mutex );
     
@@ -199,62 +211,36 @@ class IpAddress
 
   inline static IpAddress* fromHostname(const std::string& hostname, bool preferIpv4=true)
   {
-    int status;
-    struct addrinfo hints, *p;
-    struct addrinfo *servinfo;
-    IpAddress *newIp4 = NULL, *newIp6 = NULL;
-
-    memset(&hints, 0, sizeof hints);
-    hints.ai_family   = AF_UNSPEC;
+    if (hostname.empty() || hostname.find('\0') != std::string::npos) return NULL;
+    struct addrinfo hints = {}, *servinfo = NULL;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    hints.ai_flags    = AI_PASSIVE;
-
-    if ((status = getaddrinfo(hostname.c_str(), NULL, &hints, &servinfo)) != 0)
+    hints.ai_flags = AI_PASSIVE;
+    if (getaddrinfo(hostname.c_str(), NULL, &hints, &servinfo) != 0)
       return NULL;
 
-    for (p=servinfo; p!=NULL; p=p->ai_next) {
-      if (p->ai_family == AF_INET) {
-        struct sockaddr_in *ipv4 = (struct sockaddr_in *)p->ai_addr;
-        if (newIp4 == NULL)
-          newIp4 = new IpAddress( (in_addr_t) ipv4->sin_addr.s_addr );
-      }
-      else {
-        struct sockaddr_in6 *ipv6 = (struct sockaddr_in6 *)p->ai_addr;
-        if (newIp6 == NULL)
-          newIp6 = new IpAddress( ipv6->sin6_addr );
-      }
+    IpAddress ipv4, ipv6;
+    for (struct addrinfo *p=servinfo; p; p=p->ai_next)
+    {
+      if (!p->ai_addr) continue;
+      if (p->ai_family == AF_INET && p->ai_addrlen >= sizeof(sockaddr_in) && ipv4.isNull())
+        ipv4 = reinterpret_cast<const sockaddr_in*>(p->ai_addr)->sin_addr.s_addr;
+      else if (p->ai_family == AF_INET6 && p->ai_addrlen >= sizeof(sockaddr_in6) && ipv6.isNull())
+        ipv6 = reinterpret_cast<const sockaddr_in6*>(p->ai_addr)->sin6_addr;
     }
-
     freeaddrinfo(servinfo);
 
-    if (newIp4 != NULL && !newIp4->isNull() && preferIpv4)
-    {
-      if (newIp6 != NULL) delete newIp6;
-      return newIp4;
-    }
-
-    if ( newIp6 != NULL && !newIp6->isNull() )
-    {
-      if ( newIp4 != NULL ) delete newIp4;
-      return newIp6;
-    }
-
-    if (newIp6 != NULL) delete newIp6;
-    if (newIp4 != NULL) delete newIp4;
-
+    // Preference is not a requirement: fall back to the available family.
+    if (preferIpv4 && !ipv4.isNull()) return new IpAddress(ipv4);
+    if (!ipv6.isNull()) return new IpAddress(ipv6);
+    if (!ipv4.isNull()) return new IpAddress(ipv4);
     return NULL;
   }
 
   inline static IpAddress* fromString(const std::string& value)
   {
-    IpAddress* newIp =  new IpAddress(value);
-
-    if (newIp != NULL && !newIp->isNull() ) 
-      return newIp;
-
-    if (newIp != NULL) delete newIp;
-
-    return NULL;
+    const IpAddress address(value);
+    return address.isNull() ? NULL : new IpAddress(address);
   }
 
 };
@@ -270,59 +256,65 @@ class IpNetwork
     IpAddress addr;
     u_int8_t mask;
 
-    IpNetwork() { };
-    IpNetwork(const IpAddress &A)
-    { addr = A;
-      if (A.ipversion == 4) mask=32; else mask=128; };
-    IpNetwork(const IpAddress &a,const u_int8_t &m) 
-      { addr = a; mask=m;  };
+    IpNetwork() : addr(), mask(0) { };
+    IpNetwork(const IpAddress &A) : addr(A), mask(A.ipversion == 4 ? 32 : A.ipversion == 6 ? 128 : 0) { };
+    IpNetwork(const IpAddress &a,const u_int8_t &m) : addr(a), mask(m) { };
 
+    inline bool isValid() const
+    {
+      return (addr.ipversion == 4 && mask <= 32) ||
+             (addr.ipversion == 6 && mask <= 128);
+    }
 
-  // TODO: IpNetwork(const std::string& value)
-  
+  private:
+    // The returned mask is in network byte order, like ip.v4.
+    // Only called for validated IPv4 prefix lengths.
+    static inline u_int32_t v4Mask(unsigned prefix)
+    {
+      return htonl(prefix == 0 ? 0u : (uint32_t(0xffffffffu) << (32u-prefix)));
+    }
 
+    static inline u_int8_t v6MaskedByte(const IpNetwork& net, unsigned i)
+    {
+      const unsigned first = i*8u;
+      if (net.mask <= first) return 0;
+      if (net.mask >= first+8u) return net.addr.ip.v6.s6_addr[i];
+      return static_cast<u_int8_t>(net.addr.ip.v6.s6_addr[i] &
+          (0xffu << (8u-(net.mask-first))));
+    }
+
+  public:
     inline bool operator<(const IpNetwork& A) const
     {
-      if (A.addr.ipversion != addr.ipversion)
+      if (addr.ipversion != A.addr.ipversion)
         return addr.ipversion < A.addr.ipversion;
-
-      if (A.addr.ipversion == 4)
+      const bool valid = isValid(), otherValid = A.isValid();
+      if (valid != otherValid) return !valid;
+      if (!valid)
       {
-        if (addr.ipversion != 4) return false; // IpV6 > IpV4
-
-        u_int32_t netmask=0, Anetmask=0;
-     	  for (u_int8_t i=0; i < A.mask ; i++)
-     	    Anetmask |= 1 << (31-i);
-        Anetmask=htonl(Anetmask);
-
-     	  for (u_int8_t i=0; i < mask ; i++)
-     	    netmask |= 1 << (31-i);
-        netmask=htonl(netmask);
-        return (addr.ip.v4 & netmask) < (A.addr.ip.v4 & Anetmask);
+        if (addr < A.addr) return true;
+        if (A.addr < addr) return false;
+        return mask < A.mask;
       }
-
-      if (A.addr.ipversion == 6)
-      { 
-        if (addr.ipversion != 6) return true; // IpV6 > IpV4
-
-        bool res=true;
-        int i=0;
-        u_int8_t netmask=0, Anetmask=0;
-
-        for (; i<INET6_ADDRLEN-1 && res; i++)
+      if (addr.ipversion == 4)
+      {
+        // Preserve the legacy ordering for distinct normalized IPv4 bases.
+        const u_int32_t lhs = addr.ip.v4 & v4Mask(mask);
+        const u_int32_t rhs = A.addr.ip.v4 & v4Mask(A.mask);
+        if (lhs != rhs) return lhs < rhs;
+      }
+      else
+      {
+        // IPv6 normalized network bytes, in network order.
+        for (unsigned i=0; i<INET6_ADDRLEN; ++i)
         {
-     	    for (u_int8_t j=i*8; j<(i+1)*8 ; j++)
-          {
-     	      if (j < A.mask) Anetmask |= 1 << (8-(j-i*8));
-     	      if (j < mask) netmask |= 1 << (8-(j-i*8));
-          }
-
-          res = ( addr.ip.v6.s6_addr[i] & netmask ) == ( A.addr.ip.v6.s6_addr[i] & Anetmask );
+          const u_int8_t lhs = v6MaskedByte(*this, i);
+          const u_int8_t rhs = v6MaskedByte(A, i);
+          if (lhs != rhs) return lhs < rhs;
         }
-        return res;
       }
-
-      return false;
+      // Different prefixes at the same base are distinct network keys.
+      return mask < A.mask;
     };
 
     inline std::string strCIDR() const
@@ -342,136 +334,69 @@ class IpNetwork
 
     inline bool isInside(const IpAddress& ip) const
     {
-      bool res = false;
-
-      if (ip.ipversion == 4)
+      if (addr.ipversion != ip.ipversion) return false;
+      if (addr.ipversion == 4)
       {
-        if (addr.ipversion == 4)
-        {
-          u_int32_t netmask=0;
-          for (u_int8_t j=0; j < mask ; j++)
-     	      netmask |= 1 << (31-j);
-          netmask=htonl(netmask);
-          res = ( addr.ip.v4 & netmask ) == ( ip.ip.v4 & netmask ) ;
-        }
+        if (mask > 32) return false;
+        const u_int32_t netmask = v4Mask(mask);
+        return ((addr.ip.v4 ^ ip.ip.v4) & netmask) == 0;
       }
+      if (addr.ipversion != 6 || mask > 128) return false;
 
-      if (ip.ipversion == 6)
-      {
-        if (addr.ipversion == 6)
-        {
-          res=true;
-          int i=0;
-
-          for (; i<INET6_ADDRLEN && res; i++)
-          {
-            u_int8_t netmask=0;
-            for (u_int8_t j=i*8; j<(i+1)*8 ; j++)
-     	        if (j < mask) netmask |= 1 << (8-(j-i*8));
-
-            res = ( ( addr.ip.v6.s6_addr[i] & netmask ) == (ip.ip.v6.s6_addr[i] & netmask) );
-          }
-        }
-      }
-
-      return res;
+      // Compare complete prefix bytes, then at most one partial byte.
+      const unsigned bytes = mask / 8u;
+      const unsigned bits = mask % 8u;
+      const u_int8_t *a = addr.ip.v6.s6_addr;
+      const u_int8_t *b = ip.ip.v6.s6_addr;
+      if (bytes && memcmp(a, b, bytes) != 0) return false;
+      return bits == 0 || ((a[bytes] ^ b[bytes]) & (0xffu << (8u-bits))) == 0;
     };
 
     inline static IpNetwork* fromString(const std::string& value)
     {
-      IpNetwork *ipNet=NULL;
-      std::string ipstr;
-      size_t found=value.find_first_of('/');
-      if (found == std::string::npos)
+      if (value.find('\0') != std::string::npos) return NULL;
+      const size_t found = value.find('/');
+      const IpAddress address(value.substr(0, found));
+      if (address.isNull()) return NULL;
+      if (found == std::string::npos) return new IpNetwork(address);
+
+      const unsigned maxPrefix = address.ipversion == 4 ? 32u : 128u;
+      const std::string maskStr = value.substr(found+1);
+      unsigned prefix = 0;
+      if (maskStr.find('.') != std::string::npos)
       {
-        IpAddress *addr=IpAddress::fromString(value);
-        if (addr==NULL) return NULL;
-        ipNet=new IpNetwork(*addr);
-        delete addr;
+        if (address.ipversion != 4) return NULL;
+        struct in_addr tmp;
+        if (inet_pton(AF_INET, maskStr.c_str(), &tmp) != 1) return NULL;
+        uint32_t netmask = ntohl(tmp.s_addr);
+        // Contiguous leading ones followed by zeros, including /0 and /32.
+        while (netmask & uint32_t(0x80000000u))
+        {
+          ++prefix;
+          netmask <<= 1;
+        }
+        if (netmask != 0) return NULL;
       }
       else
       {
-        ipstr=value.substr(0, found);
-
-        IpAddress *addr=IpAddress::fromString(ipstr);
-
-        if (addr==NULL) return NULL;
-
-        u_int8_t maskDec=0;
-        std::string maskStr=value.substr(found+1);
-
-        // Mask
-        if ( maskStr.find_first_of('.') != std::string::npos ) // mask is formating like "w.x.y.z"
+        size_t pos = 0;
+        while (pos < maskStr.size() && (maskStr[pos] == ' ' || maskStr[pos] == '\t')) ++pos;
+        const size_t start = pos;
+        while (pos < maskStr.size() && maskStr[pos] >= '0' && maskStr[pos] <= '9')
         {
-	        if (addr->ipversion == 6)
-	        {
-	          delete addr;
-            return NULL;
-          }
-
-	        struct in_addr tmp;
-	        if ( inet_pton(AF_INET, maskStr.c_str(), &tmp) == 0 )
-        //	if (inet_aton(maskStr.c_str(), &tmp) == 0)
-	        {
-	          delete addr;
-            return NULL;
-	        }
-	        else
-	        {
-	          u_int32_t netmask=ntohl(tmp.s_addr);
-         	  bool thisistheend=false;
-	          maskDec=0;
-	          for (u_int8_t j=0; j < 32 ; j++)
-	            if ((netmask >> (31-j)) & 1) 
-	            {
-	              if (!thisistheend)
-        		      maskDec++; 
-	              else
-	              {
-        		      delete addr;
-	                return NULL;
-	              }
-	            }
-	            else
-      		      thisistheend=true;
-	        }
+          prefix = prefix*10u + static_cast<unsigned>(maskStr[pos++]-'0');
+          // Reject out-of-range values before narrowing or integer overflow.
+          if (prefix > maxPrefix) return NULL;
         }
-        else
-        {
-	        size_t s=0, e=0, j=0;
-	
-	        while (( maskStr[s] == ' ' || maskStr[s] == '\t' ) && s < maskStr.length())
-	          s++;
-	        e=s;
-	
-          if (e < maskStr.length())
-    	    
-    	    while ( e < maskStr.length() && maskStr[e] >= '0' && maskStr[e] <= '9'  )
-		        e++;
-	        
-	        j=e;
-	
-	        while (j < maskStr.length() && ( maskStr[j] == ' ' || maskStr[j] == '\t' || maskStr[j] == '\n' || maskStr[j] == '\r') )
-	          j++;
-
-	        if (e==s || j!=maskStr.length()) return NULL;
-
-          maskDec=atoi(maskStr.substr(s,e-s+1).c_str());
-        }
-
-        if ((maskDec > 32 && addr->ipversion == 4) || (maskDec > 128 && addr->ipversion == 6))
-        {
-          delete addr;
-          return NULL;
-        }
-
-        ipNet=new IpNetwork(*addr, maskDec);
-        delete addr;
+        if (pos == start) return NULL;
+        while (pos < maskStr.size() && (maskStr[pos] == ' ' || maskStr[pos] == '\t' ||
+               maskStr[pos] == '\n' || maskStr[pos] == '\r')) ++pos;
+        if (pos != maskStr.size()) return NULL;
       }
-      return ipNet;
+      return new IpNetwork(address, static_cast<u_int8_t>(prefix));
     }
- 
-    IpNetwork(const std::string& value)
+
+    IpNetwork(const std::string& value) : addr(), mask(0)
     {
       IpNetwork *net=fromString(value);
       if (net != NULL)
