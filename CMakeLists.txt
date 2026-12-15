@@ -11,8 +11,29 @@ cmake_minimum_required(VERSION 3.8)
 project(libnavajo)
 
 ###############            version variables           #####################
-set(LIBNAVAJO_MVERSION "2")
-set(LIBNAVAJO_VERSION "2.0.0")
+# VERSION is the upstream version; PACKAGE_RELEASE is the packaging revision.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
+  "${CMAKE_CURRENT_SOURCE_DIR}/PACKAGE_RELEASE")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" LIBNAVAJO_VERSION)
+string(STRIP "${LIBNAVAJO_VERSION}" LIBNAVAJO_VERSION)
+if(NOT LIBNAVAJO_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  message(FATAL_ERROR "VERSION must contain major.minor.patch")
+endif()
+string(REGEX MATCH "^[0-9]+" LIBNAVAJO_MVERSION "${LIBNAVAJO_VERSION}")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/PACKAGE_RELEASE" LIBNAVAJO_PACKAGE_RELEASE)
+string(STRIP "${LIBNAVAJO_PACKAGE_RELEASE}" LIBNAVAJO_PACKAGE_RELEASE)
+if(NOT LIBNAVAJO_PACKAGE_RELEASE MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR "PACKAGE_RELEASE must contain a positive integer")
+endif()
+message(STATUS "libNavajo ${LIBNAVAJO_VERSION} (ABI ${LIBNAVAJO_MVERSION}, package release ${LIBNAVAJO_PACKAGE_RELEASE})")
+
+# Generate metadata outside the source templates (also for in-source builds).
+configure_file(Doxyfile.in "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile" @ONLY)
+foreach(el 7 9 10)
+  configure_file("rpmbuild/libnavajo.el${el}.spec.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/packaging/libnavajo.el${el}.spec" @ONLY)
+endforeach()
 set(LIBNAVAJO_BUILD_DATE `/bin/date +%s`)
 
 ###############            Minimal flags           #####################
@@ -124,7 +145,7 @@ find_package(Doxygen)
 if(DOXYGEN_FOUND)
 add_custom_target(doc
 ${DOXYGEN_EXECUTABLE} ${CMAKE_CURRENT_BINARY_DIR}/Doxyfile
-WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 COMMENT "Generating API documentation with Doxygen" VERBATIM
 )
 endif(DOXYGEN_FOUND)

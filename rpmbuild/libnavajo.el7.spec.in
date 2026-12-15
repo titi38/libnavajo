@@ -1,7 +1,7 @@
 
-# rpmbuild -bb --clean --target x86_64 rpmbuild/libnavajo.el7.spec
+# rpmbuild -bb --clean --target x86_64 build/packaging/libnavajo.el7.spec
 
-%define major 2
+%define major @LIBNAVAJO_MVERSION@
 %define updatemajor 0
 
 %define libname libnavajo
@@ -9,8 +9,8 @@
 
 Summary:	C++ framework for Web and RESTfull API development, including a complete, fast and multithreaded HTTP(S) server
 Name:		libnavajo
-Version:	2.0.0
-Release:	1
+Version:	@LIBNAVAJO_VERSION@
+Release:	@LIBNAVAJO_PACKAGE_RELEASE@
 License:	LGPLv3
 Group:		System/Libraries
 URL:		  http://www.libnavajo.org
@@ -66,7 +66,7 @@ precompiled in code)
 cmake -DCMAKE_INSTALL_PREFIX:PATH=$RPM_BUILD_ROOT/usr
 make clean
 make
-doxygen
+make doc
 
 %install
 rm -rf %{buildroot}

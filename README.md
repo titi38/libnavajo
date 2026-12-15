@@ -1,6 +1,6 @@
 # libnavajo : Web Interfaces and REST APIs for C++ Projects #
 
-**Version 2.0.0 (unreleased)** — ABI version 2. Applications built against
+**Current version:** see [VERSION](VERSION). Applications built against
 libnavajo 1.x must be rebuilt against the new headers and library. The default
 HTTP request body limit is 64 MiB and the default WebSocket message limit is
 16 MiB. Both limits are configurable through the public API.
@@ -83,7 +83,19 @@ Finally, install the framework:
 $ sudo make install
 ```
 
-The scripts `dpkgBuild.sh` and `rpmbuild/libnavajo.el6.spec` are available to build packages for Debian- and RedHat-based distributions.
+Build Debian packages with `./dpkgBuild.sh`. The upstream version is read from
+`VERSION` and the packaging revision from `PACKAGE_RELEASE`.
+
+For RPM packages, configure the project first to generate the EL7, EL9 and
+EL10 spec files (for example `cmake -S . -B build`), then use the appropriate
+`build/packaging/libnavajo.el9.spec` with `rpmbuild`. Do not edit the generated
+spec files; their templates are in `rpmbuild/`.
+
+CMake derives the shared library SONAME major from `VERSION`, supplies the
+HTTP server version and generates the Doxygen configuration. To generate
+API documentation, run `cmake --build build --target doc` (requires Doxygen).
+When preparing a release, update `VERSION`, reset `PACKAGE_RELEASE` to `1`
+for a new upstream version, and add the historical changelog entries.
 
 Running an example file allows you to verify that everything is working:
 

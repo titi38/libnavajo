@@ -1,8 +1,8 @@
-%global major 2
+%global major @LIBNAVAJO_MVERSION@
 
 Name:           libnavajo
-Version:        2.0.0
-Release:        1%{?dist}
+Version:        @LIBNAVAJO_VERSION@
+Release:        @LIBNAVAJO_PACKAGE_RELEASE@%{?dist}
 Summary:        C++ framework for Web and RESTful API development
 
 License:        LGPL-3.0-or-later

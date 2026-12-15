@@ -14,3 +14,7 @@ examples/*/PrecompiledRepository.cc
 *.so
 *.so.*
 a.out
+
+# Generated release metadata (in-source CMake builds)
+/Doxyfile
+/packaging/

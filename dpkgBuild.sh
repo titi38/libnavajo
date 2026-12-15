@@ -2,7 +2,10 @@
 
 set -e
 
-LIB_VERSION=2.0.0-1
+cd "$(dirname "$0")"
+UPSTREAM_VERSION=$(cat VERSION)
+PACKAGE_RELEASE=$(cat PACKAGE_RELEASE)
+LIB_VERSION="${UPSTREAM_VERSION}-${PACKAGE_RELEASE}"
 ARCH_NAME="$(dpkg --print-architecture)"
 
 export DPKG_BUILD_ROOT=debianBuild
@@ -18,7 +21,7 @@ cmake --build "$BUILD_DIR" -j"$(nproc)"
 
 
 if command -v doxygen >/dev/null 2>&1; then
-    doxygen
+    cmake --build "$BUILD_DIR" --target doc
 else
     echo "WARNING: doxygen not found, skipping documentation generation."
 fi
