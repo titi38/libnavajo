@@ -86,4 +86,7 @@ EOF_POSTINST
 
 chmod 755 "$DPKG_BUILD_ROOT/DEBIAN/postinst"
 
-dpkg -b "$DPKG_BUILD_ROOT" "libnavajo-$LIB_VERSION.$ARCH_NAME.deb"
+# Normalize package directory permissions
+find "$DPKG_BUILD_ROOT" -type d -exec chmod 755 {} +
+
+dpkg-deb --root-owner-group -b "$DPKG_BUILD_ROOT" "libnavajo-$LIB_VERSION.$ARCH_NAME.deb"
