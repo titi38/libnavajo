@@ -16,9 +16,48 @@
 #include "libnavajo/htonll.h"
 #include "libnavajo/WebSocket.hh"
 #include "libnavajo/WebServer.hh"
+#include <exception>
+#include <limits>
+#include <stdexcept>
+#include <cstdint>
+#include <vector>
+#include <cerrno>
 
 #define BUFSIZE 32768
 
+#ifndef LIBNAVAJO_MAX_WEBSOCKET_MESSAGE_SIZE
+#define LIBNAVAJO_MAX_WEBSOCKET_MESSAGE_SIZE (16ULL * 1024 * 1024)
+#endif
+namespace
+{
+  static_assert(LIBNAVAJO_MAX_WEBSOCKET_MESSAGE_SIZE > 0 &&
+                LIBNAVAJO_MAX_WEBSOCKET_MESSAGE_SIZE < std::numeric_limits<size_t>::max(),
+                "Invalid WebSocket message limit");
+  constexpr size_t defaultMaxWebSocketMessageSize = LIBNAVAJO_MAX_WEBSOCKET_MESSAGE_SIZE;
+}
+
+
+/***********************************************************************/
+
+WebSocket::WebSocket(bool compression): useCompression(compression), useNaggleAlgo(true),
+    clientSending_maxLatency(CLIENTSENDING_MAXLATENCY_DEFAULT),
+    websocketTimeoutInMilliSecond(DEFAULT_WEBSOCKET_TIMEOUT),
+    maxMessageSize(defaultMaxWebSocketMessageSize)
+{
+  pthread_mutex_init(&webSocketClientList_mutex, NULL);
+}
+
+void WebSocket::setMaxMessageSize(size_t bytes)
+{
+  if (bytes == std::numeric_limits<size_t>::max())
+    throw std::invalid_argument("WebSocket message limit is too large");
+  maxMessageSize.store(bytes, std::memory_order_relaxed);
+}
+
+size_t WebSocket::getMaxMessageSize() const
+{
+  return maxMessageSize.load(std::memory_order_relaxed);
+}
 
 /***********************************************************************/
 
@@ -74,18 +113,9 @@ void WebSocketClient::sendingThread()
 
 void WebSocketClient::receivingThread()
 {
-  char bufferRecv[BUFSIZE];
-  u_int64_t msgLength=0, msgContentIt=0;
-  bool msgMask=false;
-
-  unsigned char msgKeys[4];
-  unsigned char* msgContent = NULL;
-  enum MsgDecodSteps { FIRSTBYTE, LENGTH, MASK, CONTENT };
-
   ClientSockData* client = request->getClientSockData();
-
-  // Fragmented message
   bool fragmented = false;
+  size_t messageLimit = 0;
   unsigned char fragmentedOpcode = 0;
   std::vector<unsigned char> fragmentedPayload;
 
@@ -105,264 +135,149 @@ void WebSocketClient::receivingThread()
       return;
     }
 
-  bool fin=false;
-  unsigned char rsv=0, opcode=0;
-  u_int64_t readLength=1;
-  MsgDecodSteps step=FIRSTBYTE;
-  memset( msgKeys, 0, 4*sizeof(unsigned char) );
-
-  for (;!closing;)
+  // The socket has a receive timeout when configured. Treat EOF and read
+  // errors as a connection failure, not as a reason to spin indefinitely.
+  const auto readExact = [this, client](unsigned char* dest, size_t length) -> bool
   {
-    int n=0;
-    size_t it=0;
-    size_t length=readLength;
-
-    if (length > BUFSIZE)
+    size_t offset = 0;
+    while (offset < length && !closing)
     {
-      length=BUFSIZE;
-      readLength-=BUFSIZE;
-    }
-
-    do
-    {
+      const size_t remaining = length - offset;
+      const size_t count = remaining > BUFSIZE ? BUFSIZE : remaining;
+      int n;
       if (client->bio != NULL && client->ssl != NULL)
-      {
-        n=BIO_read(client->bio, bufferRecv+it, length-it);
-
-        if (SSL_get_error(client->ssl,n) == SSL_ERROR_ZERO_RETURN)
-          closing=true;
-        if ( (n==0) || (n==-1) )
-          continue;
-      }
+        n = BIO_read(client->bio, dest + offset, static_cast<int>(count));
       else
       {
-        n=recv(client->socketId, bufferRecv+it, length-it, 0);
+        n = recv(client->socketId, dest + offset, count, 0);
+        if (n < 0 && errno == EINTR) continue;
+      }
+      if (n <= 0 || static_cast<size_t>(n) > count) return false;
+      offset += static_cast<size_t>(n);
+    }
+    return offset == length && !closing;
+  };
 
-        if ( n <= 0 )
-        {
-          if ( errno==ENOTCONN || errno==EBADF || errno==ECONNRESET )
-            closing=true;
-          continue;
-        }
+  try
+  {
+    while (!closing)
+    {
+      unsigned char header[2];
+      if (!readExact(header, sizeof(header))) break;
+      const bool fin = (header[0] & 0x80) != 0;
+      const unsigned char opcode = header[0] & 0x0f;
+      const bool control = opcode >= 8;
+
+      // The HTTP handshake currently does not negotiate extensions.
+      if ((header[0] & 0x70) != 0 || (header[1] & 0x80) == 0 ||
+          (opcode != 0 && opcode != 1 && opcode != 2 &&
+           opcode != 8 && opcode != 9 && opcode != 10)) break;
+
+      const unsigned char marker = header[1] & 0x7f;
+      uint64_t msgLength = marker;
+      if (control && (!fin || marker > 125)) break;
+      if (marker == 126 || marker == 127)
+      {
+        unsigned char encoded[8];
+        const size_t count = marker == 126 ? 2 : 8;
+        if (!readExact(encoded, count)) break;
+        msgLength = 0;
+        for (size_t i = 0; i < count; ++i)
+          msgLength = (msgLength << 8) | encoded[i];
+        // RFC 6455 requires minimal encoding and a zero high bit for 64 bits.
+        if ((marker == 126 && msgLength < 126) ||
+            (marker == 127 && (msgLength < 65536 || (msgLength >> 63)))) break;
       }
 
-      it += n;
-    }
-    while (it != length && !closing);
+      // Validate before allocating or reading the payload, including the
+      // cumulative size of a fragmented message.
+      // Snapshot at the beginning of each data message; retain that limit
+      // across continuation frames, even if the application changes it.
+      if (opcode == 1 || opcode == 2)
+      {
+        if (fragmented) break;
+        messageLimit = websocket->getMaxMessageSize();
+        if (msgLength > messageLimit) break;
+      }
+      else if (opcode == 0)
+      {
+        if (!fragmented || fragmentedPayload.size() > messageLimit ||
+            msgLength > messageLimit - fragmentedPayload.size()) break;
+      }
+      else if (opcode == 8 && msgLength == 1) break;
 
-    if (closing) continue;
+      unsigned char mask[4];
+      if (!readExact(mask, sizeof(mask))) break; // even for an empty frame
+      std::vector<unsigned char> frame;
+      unsigned char buffer[BUFSIZE];
+      size_t received = 0;
+      const size_t length = static_cast<size_t>(msgLength);
+      while (received < length)
+      {
+        const size_t remaining = length - received;
+        const size_t count = remaining > BUFSIZE ? BUFSIZE : remaining;
+        if (!readExact(buffer, count)) break;
+        for (size_t i = 0; i < count; ++i)
+          buffer[i] ^= mask[(received + i) % 4];
+        frame.insert(frame.end(), buffer, buffer + count);
+        received += count;
+      }
+      if (received != length || closing) break;
+      frame.push_back(0); // keep a valid pointer for empty messages
+      unsigned char* msgContent = frame.data();
 
-    // Decode message header
-    switch(step)
-    {
-      case FIRSTBYTE:
-        fin=(bufferRecv[0] & 0x80) >> 7;
-        rsv=(bufferRecv[0] & 0x70) >> 4;
-        opcode=bufferRecv[0] & 0xf;
-
-        step=LENGTH;
-        readLength=1;
-        break;
-
-      case LENGTH:
-        if (!msgLength)
+      if (opcode == 1 || opcode == 2)
+      {
+        if (!fin)
         {
-          msgMask = (bufferRecv[0]  & 0x80) >> 7;
-          if (!msgMask)
-          {
-            closeRecv();
-            return;
-          }
-
-          msgLength =  bufferRecv[0] & 0x7f;
-          if (msgLength == 0)
-          {
-            msgContent = NULL;
-            msgContentIt = 0;
-            step = CONTENT;
-            readLength = 0;
-            break;
-          }
-          if (msgLength == 126) { readLength=2; break; }
-          if (msgLength == 127) { readLength=8; break; }
+          fragmented = true;
+          fragmentedOpcode = opcode;
+          fragmentedPayload.assign(msgContent, msgContent + length);
         }
+        else if (opcode == 1)
+          websocket->onTextMessage(this, std::string(reinterpret_cast<char*>(msgContent), length), true);
         else
+          websocket->onBinaryMessage(this, msgContent, length, true);
+      }
+      else if (opcode == 0)
+      {
+        fragmentedPayload.insert(fragmentedPayload.end(), msgContent, msgContent + length);
+        if (fin)
         {
-          if (msgLength == 126)
-          {
-            u_int16_t *tmp=(u_int16_t*)bufferRecv;
-            msgLength=ntohs(*tmp);
-          }
-          if (msgLength == 127)
-          {
-            u_int64_t *tmp=(u_int64_t*)bufferRecv;
-            msgLength=ntohll(*tmp);
-          }
+          if (fragmentedOpcode == 1)
+            websocket->onTextMessage(this, std::string(fragmentedPayload.empty() ? "" :
+                reinterpret_cast<char*>(fragmentedPayload.data()), fragmentedPayload.size()), true);
+          else
+            websocket->onBinaryMessage(this, fragmentedPayload.empty() ? msgContent :
+                fragmentedPayload.data(), fragmentedPayload.size(), true);
+          fragmented = false;
+          fragmentedOpcode = 0;
+          fragmentedPayload.clear();
         }
-        
-        if ( (msgContent = (unsigned char*)malloc(msgLength*sizeof(unsigned char))) == NULL )
+      }
+      else if (opcode == 8)
+      {
+        if (websocket->onCloseCtrlFrame(this, msgContent, length))
         {
-          char logBuffer[500];
-          snprintf(logBuffer, 500, " Websocket: Message content allocation failed (length: %llu)", static_cast<unsigned long long>(msgLength));
-          NVJ_LOG->append(NVJ_WARNING, logBuffer);
-          msgContent=NULL;
+          sendCloseCtrlFrame(msgContent, length);
+          break;
         }
-        msgContentIt=0;
-        if (msgMask) { step=MASK; readLength=4; } else { step=CONTENT; readLength=msgLength; }
-        break;
-
-      case MASK:
-        memcpy(msgKeys, bufferRecv, 4*sizeof(unsigned char));
-        readLength=msgLength;
-        step=CONTENT;
-        break;
-
-      case CONTENT:
-        char buf[300]; snprintf(buf, 300, "WebSocket: new message received (len=%llu fin=%d rsv=%d opcode=%d mask=%d)",
-                                static_cast<unsigned long long>(msgLength), fin, rsv, opcode, msgMask);
-        NVJ_LOG->append(NVJ_DEBUG,buf);
-        if (msgContent != NULL)
-        {
-          for (size_t i=0; i<length; i++)
-          {
-            if (msgMask)
-              msgContent[msgContentIt] = bufferRecv[i] ^ msgKeys[msgContentIt % 4];
-            else msgContent[msgContentIt] = bufferRecv[i];
-
-            msgContentIt++;
-          }
-        }
-
-        if (msgContentIt == msgLength)
-        {
-          if (msgContent != NULL && (client->compression == ZLIB) && (rsv & 4) )
-          {
-            try
-            {
-              unsigned char *msg = NULL;
-              size_t msgLen=nvj_gunzip_websocket_v2( &msg, msgContent, msgLength, true, gzipcontext.z_dictionary_inflate, &(gzipcontext.dictInfLength) );
-              free(msgContent);
-              msgContent=msg;
-              msgLength=msgLen;
-
-              msgContent[msgLength]='\0';
-            }
-            catch (std::exception& e)
-            {
-              NVJ_LOG->append(NVJ_ERROR, std::string(" Websocket: nvj_gzip raised an exception: ") +  e.what());
-              msgLength = 0;
-            }
-          }
-
-          if ((opcode == 0x8 || opcode == 0x9 || opcode == 0xa) && (!fin || msgLength > 125)) {
-            NVJ_LOG->append(NVJ_WARNING, "WebSocket: invalid control frame");
-            closeRecv();
-            return;
-          }
-
-          switch(opcode)
-          {
-            case 0x1: // text
-            case 0x2: // binary
-            {
-                if (fragmented) {
-                    NVJ_LOG->append(NVJ_WARNING, "WebSocket: new data frame while fragmented message is pending");
-                    closeRecv();
-                    return;
-                }
-            
-                if (!fin) {
-                    fragmented = true;
-                    fragmentedOpcode = opcode;
-                    fragmentedPayload.clear();
-                    if (msgLength > 0 && msgContent != NULL)
-                      fragmentedPayload.assign(msgContent, msgContent + msgLength);
-                } else {
-                    if (opcode == 0x1)
-                        websocket->onTextMessage(this, std::string((char*)msgContent, msgLength), true);
-                    else
-                        websocket->onBinaryMessage(this, msgContent, msgLength, true);
-                }
-                break;
-            }
-            case 0x0: // continuation
-            {
-                if (!fragmented) {
-                    NVJ_LOG->append(NVJ_WARNING, "WebSocket: unexpected continuation frame");
-                    closeRecv();
-                    return;
-                }
-
-                if (msgLength > 0 && msgContent != NULL) {
-                  fragmentedPayload.insert(
-                    fragmentedPayload.end(),
-                    msgContent,
-                    msgContent + msgLength
-                );
-}
-
-                if (fin) {
-                    if (fragmentedOpcode == 0x1) {
-                        websocket->onTextMessage(
-                            this,
-                            std::string((char*)fragmentedPayload.data(), fragmentedPayload.size()),
-                            true
-                        );
-                    } else if (fragmentedOpcode == 0x2) {
-                        websocket->onBinaryMessage(
-                            this,
-                            fragmentedPayload.data(),
-                            fragmentedPayload.size(),
-                            true
-                        );
-                    }
-
-                    fragmented = false;
-                    fragmentedOpcode = 0;
-                    fragmentedPayload.clear();
-                }
-
-                break;
-}
-            case 0x8:
-              if (websocket->onCloseCtrlFrame(this, msgContent, msgLength))
-              {
-                sendCloseCtrlFrame( msgContent, msgLength );
-                closeRecv();
-                return;
-              }
-              break;
-            case 0x9:
-              if (websocket->onPingCtrlFrame(this, msgContent, msgLength))
-                sendPongCtrlFrame( msgContent, msgLength );
-              break;
-            case 0xa:
-              websocket->onPongCtrlFrame(this, msgContent, msgLength);
-              break;
-            default:
-              char buf[300]; snprintf(buf, 300, "WebSocket: message received with unknown opcode (%d) has been ignored", opcode);
-              NVJ_LOG->append(NVJ_INFO,buf);
-              break;
-          }
-
-          fin=false; rsv=0;
-          opcode=0;
-          msgLength=0;
-          msgContentIt=0;
-          msgMask=false;
-          memset( msgKeys, 0, 4*sizeof(unsigned char) );
-        
-          if (msgContent != NULL) {
-              free(msgContent);
-              msgContent=NULL;
-            }
-            
-          readLength=1;
-          step=FIRSTBYTE;
-        }
-        break;
+      }
+      else if (opcode == 9)
+      {
+        if (websocket->onPingCtrlFrame(this, msgContent, length))
+          sendPongCtrlFrame(msgContent, length);
+      }
+      else if (opcode == 10)
+        websocket->onPongCtrlFrame(this, msgContent, length);
     }
   }
+  catch (const std::exception&)
+  {
+    // Allocation or application callback failed. RAII releases frame buffers.
+  }
+
+  closeRecv();
 }
 
 /***********************************************************************/

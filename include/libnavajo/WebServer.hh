@@ -22,6 +22,7 @@
 #include <arpa/inet.h>
 #endif
 
+#include <atomic>
 #include <queue>
 #include <string>
 #include <map>
@@ -120,6 +121,7 @@ class WebServer
     
     std::string mutipartTempDirForFileUpload;
     long mutipartMaxCollectedDataLength;
+    std::atomic<size_t> maxRequestBodySize;
     
     bool sslEnabled;
     std::string sslCertFile, sslCaFile, sslCertPwd;
@@ -142,6 +144,15 @@ class WebServer
 
   public:
     WebServer();
+
+    /**
+    * Maximum incoming HTTP request body in bytes, including multipart uploads.
+    * Default: 64 MiB (unless overridden at library build time).
+    * Zero permits only empty bodies. Changes apply to the next HTTP request.
+    * Throws std::invalid_argument if the limit cannot accommodate a trailing NUL.
+    */
+    void setMaxRequestBodySize(size_t bytes);
+    size_t getMaxRequestBodySize() const;
     
     /**
     * Set the web server name in the http header

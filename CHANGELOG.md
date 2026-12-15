@@ -1,3 +1,10 @@
+## [2.0.0] - Unreleased
+
+- Validate HTTP Content-Length and bound incoming request bodies (64 MiB by default).
+- Correct binary TLS body reads and bound incoming WebSocket messages including fragments (16 MiB by default).
+- Add per-server and per-endpoint size limit setters and getters; zero permits only empty data bodies/messages.
+- ABI change: SONAME 2; rebuild applications against the new headers and library.
+
 ## [1.8.0] - 2026-05-11
 
 ### Added

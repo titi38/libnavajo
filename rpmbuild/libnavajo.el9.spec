@@ -1,7 +1,7 @@
-%global major 1
+%global major 2
 
 Name:           libnavajo
-Version:        1.8.0
+Version:        2.0.0
 Release:        1%{?dist}
 Summary:        C++ framework for Web and RESTful API development
 
@@ -51,6 +51,9 @@ Development headers and libraries for building applications with libnavajo.
 %{_libdir}/libnavajo.a
 
 %changelog
+* Tue Dec 15 2026 Thierry Descombes <thierry.descombes@gmail.com> - 2.0.0-1
+- Harden HTTP and WebSocket input handling and add configurable size limits
+- Bump shared library ABI to 2; applications must be rebuilt
 * Tue May 12 2026 Thierry Descombes <thierry.descombes@gmail.com> - 1.8.0-1
 - Add RFC6455 WebSocket compliance and modern browser compatibility
 - Improve HTTP/WebSocket safety, repositories, multipart handling, and logging

@@ -32,6 +32,9 @@
 #include <cctype>
 #include <locale>
 #include <unordered_map>
+#include <exception>
+#include <limits>
+#include <stdexcept>
 
 #include <openssl/evp.h>
 #include <openssl/sha.h>
@@ -74,8 +77,44 @@ time_t HttpSession::sessionLifeTime=20*60;
   #define MSG_NOSIGNAL 0
 #endif
 
+#ifndef LIBNAVAJO_MAX_HTTP_BODY_SIZE
+#define LIBNAVAJO_MAX_HTTP_BODY_SIZE (64ULL * 1024 * 1024)
+#endif
+
 namespace
 {
+  static_assert(LIBNAVAJO_MAX_HTTP_BODY_SIZE > 0 &&
+                LIBNAVAJO_MAX_HTTP_BODY_SIZE < std::numeric_limits<size_t>::max(),
+                "Invalid HTTP body limit");
+  constexpr size_t defaultMaxHttpBodySize = LIBNAVAJO_MAX_HTTP_BODY_SIZE;
+
+  // RFC 9110: Content-Length is one or more decimal digits, with optional OWS.
+  // Validate the entire value even if it exceeds the configured limit.
+  int parseContentLength(const char* p, size_t& result, size_t maxHttpBodySize)
+  {
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p < '0' || *p > '9') return 400;
+    size_t value = 0;
+    bool tooLarge = false;
+    while (*p >= '0' && *p <= '9')
+    {
+      const size_t digit = static_cast<size_t>(*p++ - '0');
+      if (!tooLarge)
+      {
+        if (value > maxHttpBodySize / 10 ||
+            (value == maxHttpBodySize / 10 && digit > maxHttpBodySize % 10))
+          tooLarge = true;
+        else
+          value = value * 10 + digit;
+      }
+    }
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p != '\0') return 400;
+    if (tooLarge) return 413;
+    result = value;
+    return 0;
+  }
+
   constexpr size_t HTTP_RECV_BUFFER_SIZE = 8192;
   thread_local std::unordered_map<int, std::string> httpRecvBuffers;
 }
@@ -90,6 +129,7 @@ WebServer::WebServer(): sslCtx(NULL), s_server_session_id_context(1),
                         nbServerSock(0), disableIpV4(false), disableIpV6(false),
                         socketTimeoutInSecond(DEFAULT_HTTP_SERVER_SOCKET_TIMEOUT), tcpPort(DEFAULT_HTTP_PORT),
                         threadsPoolSize(64), mutipartMaxCollectedDataLength( 20*1024 ),
+                        maxRequestBodySize(defaultMaxHttpBodySize),
                         sslEnabled(false), authPeerSsl(false)
 {
 
@@ -102,6 +142,20 @@ WebServer::WebServer(): sslCtx(NULL), s_server_session_id_context(1),
   pthread_mutex_init(&peerDnHistory_mutex, NULL);
   pthread_mutex_init(&usersAuthHistory_mutex, NULL);
   pthread_mutex_init(&tokensAuthHistory_mutex, NULL);
+}
+
+/*********************************************************************/
+
+void WebServer::setMaxRequestBodySize(size_t bytes)
+{
+  if (bytes == std::numeric_limits<size_t>::max())
+    throw std::invalid_argument("HTTP request body limit is too large");
+  maxRequestBodySize.store(bytes, std::memory_order_relaxed);
+}
+
+size_t WebServer::getMaxRequestBodySize() const
+{
+  return maxRequestBodySize.load(std::memory_order_relaxed);
 }
 
 /*********************************************************************/
@@ -503,6 +557,8 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
   char bufLine[BUFSIZE];
   HttpRequestMethod requestMethod;
   size_t requestContentLength=0;
+  bool contentLengthSeen=false;
+  bool transferEncodingSeen=false;
   bool urlencodedForm=false;
 
   std::vector<uint8_t> payload;
@@ -539,9 +595,13 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
 
   do
   {
+    size_t bodyLimit = 0;
+    bool firstLine = true;
     // Initialisation /////////
     requestMethod=UNKNOWN_METHOD;
     requestContentLength=0;
+    contentLengthSeen=false;
+    transferEncodingSeen=false;
     urlencodedForm=false;
     username="";
     keepAlive=false;
@@ -572,38 +632,35 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
 
       if (sslEnabled)
       {
-        int r=BIO_gets(client->bio, bufLine, BUFSIZE-1);
-
-        switch(SSL_get_error(client->ssl,r))
-        {
-          case SSL_ERROR_NONE:
-            if ( (r==0) || (r==-1) )
-              continue;
-            bufLineLen=r;
-            break;
-          case SSL_ERROR_ZERO_RETURN:
-            NVJ_LOG->append(NVJ_DEBUG, "WebServer::accept_request - BIO_gets() failed with SSL_ERROR_ZERO_RETURN - 1");
-            goto FREE_RETURN_TRUE;     
-        }
+        bufLineLen=BIO_gets(client->bio, bufLine, BUFSIZE-1);
       }
       else
         bufLineLen=recvLine(client->socketId, bufLine, BUFSIZE-1);
 
-      if (bufLineLen == 0 || exiting)
+      if (bufLineLen <= 0 || exiting)
         goto FREE_RETURN_TRUE;
 
-      if ( bufLineLen <= 2)
+      // Do not parse a partial line or a C string containing embedded NULs.
+      if (bufLineLen < 2 || bufLineLen >= BUFSIZE ||
+          memchr(bufLine, '\0', bufLineLen) ||
+          bufLine[bufLineLen-2] != '\r' || bufLine[bufLineLen-1] != '\n')
       {
-        // only CRLF found (empty line) -> decoding is finished !
-        if ((*bufLine=='\n') || (*bufLine=='\r' && *(bufLine+1)=='\n'))
-          break;
+        const std::string msg = getHttpHeader("400 Bad Request", 0, false);
+        httpSend(client, msg.c_str(), msg.length());
+        goto FREE_RETURN_TRUE;
       }
-      else
+      // Snapshot after receiving the first line, not while waiting for the
+      // next request on an idle keep-alive connection.
+      if (firstLine)
       {
-        if (bufLineLen == BUFSIZE-1) *(bufLine+bufLineLen)='\0';
-        else *(bufLine+bufLineLen-2)='\0';
-        j = 0; while (isspace((int)(bufLine[j])) && j < (unsigned)bufLineLen) j++;
-
+        bodyLimit = getMaxRequestBodySize();
+        firstLine = false;
+      }
+      if (bufLineLen == 2) break;
+      {
+        bufLine[bufLineLen-2]='\0';
+        j = 0;
+        while (bufLine[j] == ' ' || bufLine[j] == '\t') ++j;
 
         // decode login/passwd
         if ( strncmp(bufLine+j, authStr, sizeof authStr - 1 ) == 0)
@@ -666,8 +723,29 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
           continue;
         }
   
-        if (strncasecmp(bufLine+j, "Content-Length: ",16) == 0)
-          { j+=16; requestContentLength = atoi(bufLine+j); continue; }
+        if (strncasecmp(bufLine+j, "Content-Length:",15) == 0)
+        {
+          size_t parsed = 0;
+          int status = parseContentLength(bufLine+j+15, parsed, bodyLimit);
+          if (transferEncodingSeen ||
+              (status == 0 && contentLengthSeen && parsed != requestContentLength))
+            status = 400;
+          if (status != 0)
+          {
+            const std::string msg = getHttpHeader(status == 413 ?
+                "413 Content Too Large" : "400 Bad Request", 0, false);
+            httpSend(client, msg.c_str(), msg.length());
+            goto FREE_RETURN_TRUE;
+          }
+          requestContentLength = parsed;
+          contentLengthSeen = true;
+          continue;
+        }
+        if (strncasecmp(bufLine+j, "Transfer-Encoding:",18) == 0)
+        {
+          transferEncodingSeen = true;
+          continue;
+        }
 
         if (strncasecmp(bufLine+j, "Cookie: ",8) == 0) 
         { 
@@ -777,6 +855,16 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
       }
     }
 
+    // This server does not decode transfer codings. Close rather than reuse
+    // a connection whose request framing cannot be interpreted safely.
+    if (transferEncodingSeen)
+    {
+      const std::string msg = getHttpHeader(contentLengthSeen ?
+          "400 Bad Request" : "501 Not Implemented", 0, false);
+      httpSend(client, msg.c_str(), msg.length());
+      goto FREE_RETURN_TRUE;
+    }
+
     if (!authOK)
     {
       const char *abh = authRespHeader.empty()? NULL: authRespHeader.c_str();
@@ -852,7 +940,8 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
      * limited to GET /plaintext.
      * *******************************/
 
-if (requestMethod == GET_METHOD && strcmp(urlBuffer, "plaintext") == 0)
+if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
+    strcmp(urlBuffer, "plaintext") == 0)
 {
   static const char body[] = "Hello, World!";
 
@@ -867,7 +956,7 @@ if (requestMethod == GET_METHOD && strcmp(urlBuffer, "plaintext") == 0)
   char response[512];
   int len = snprintf(response, sizeof(response),
       "HTTP/1.1 200 OK\r\n"
-      "Server: libNavajo/1.6.0\r\n"
+      "Server: libNavajo/" LIBNAVAJO_SOFTWARE_VERSION "\r\n"
       "Connection: %s\r\n"
       "Content-Type: text/plain\r\n"
       "Content-Length: 13\r\n"
@@ -918,38 +1007,21 @@ if (requestMethod == GET_METHOD && strcmp(urlBuffer, "plaintext") == 0)
 
         if (sslEnabled)
         {
-          int r=BIO_gets(client->bio, buffer, requestedLength+1); //BUFSIZE);
-
-          switch(SSL_get_error(client->ssl,r))
-          {
-            case SSL_ERROR_NONE:
-              if ( (r==0) || (r==-1) )
-                continue;
-              bufLineLen=r;
-              break;
-            case SSL_ERROR_ZERO_RETURN:
-              NVJ_LOG->append(NVJ_DEBUG, "WebServer::accept_request - BIO_gets() failed with SSL_ERROR_ZERO_RETURN - 2");
-              goto FREE_RETURN_TRUE;
-          }
+          // Request bodies are binary; BIO_read does not append a NUL byte.
+          bufLineLen=BIO_read(client->bio, buffer, static_cast<int>(requestedLength));
         }
         else
           bufLineLen=recvBytes(client->socketId, buffer, requestedLength);
 
-        if (bufLineLen == 0)
+        if (bufLineLen <= 0 || static_cast<size_t>(bufLineLen) > requestedLength)
           goto FREE_RETURN_TRUE;
 
         if ( urlencodedForm )
         {
-          if (requestParams == NULL)
-            requestParams = (char*) malloc ( (bufLineLen+1) * sizeof(char) );
-          else
-            requestParams = (char*) realloc(requestParams, (datalen + bufLineLen + 1));
-
-          if (requestParams == NULL)
-          {
-            NVJ_LOG->append( NVJ_DEBUG, "WebServer::accept_request -  memory allocation failed" );
-            break;
-          }
+          char* next = static_cast<char*>(realloc(requestParams, datalen + bufLineLen + 1));
+          if (next == NULL)
+            goto FREE_RETURN_TRUE;
+          requestParams = next;
           memcpy(requestParams + datalen, buffer, bufLineLen);
           *(requestParams + datalen + bufLineLen)='\0';
         }
@@ -963,24 +1035,23 @@ if (requestMethod == GET_METHOD && strcmp(urlBuffer, "plaintext") == 0)
             catch ( const MPFD::Exception& e )
             {
               NVJ_LOG->append( NVJ_DEBUG, "WebServer::accept_request -  MPFD::Exception: " + e.GetError() );
-              break;
+              goto FREE_RETURN_TRUE;
+            }
+            catch (const std::exception&)
+            {
+              goto FREE_RETURN_TRUE;
             }
           else
           {
-            if (!payload.size())
+            try
             {
-              try
-              {
-                payload.reserve(requestContentLength);
-              }
-              catch (std::bad_alloc &e)
-              {
-                NVJ_LOG->append( NVJ_DEBUG, "WebServer::accept_request -  payload.reserve() failed with exception: " + std::string(e.what()) );
-                break;
-              }
+              // Allocate only for bytes actually received, not the announced size.
+              payload.resize(datalen + bufLineLen);
             }
-
-            payload.resize( datalen+bufLineLen );
+            catch (const std::exception&)
+            {
+              goto FREE_RETURN_TRUE;
+            }
             memcpy(&payload[datalen], buffer, bufLineLen);
           }
         }

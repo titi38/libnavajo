@@ -1,5 +1,10 @@
 # libnavajo : Web Interfaces and REST APIs for C++ Projects #
 
+**Version 2.0.0 (unreleased)** — ABI version 2. Applications built against
+libnavajo 1.x must be rebuilt against the new headers and library. The default
+HTTP request body limit is 64 MiB and the default WebSocket message limit is
+16 MiB. Both limits are configurable through the public API.
+
 ### **Brief Description:**
 
 **Modern C++ implementation of an HTTP/1.x and HTTP/2 server**

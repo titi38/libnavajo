@@ -15,6 +15,7 @@
 #define WEBSOCKET_HH_
 
 #include <algorithm>
+#include <atomic>
 #include <list>
 #include <string>
 
@@ -33,15 +34,20 @@ class WebSocket
     bool useNaggleAlgo;
     unsigned short clientSending_maxLatency;
     ushort websocketTimeoutInMilliSecond;
+    std::atomic<size_t> maxMessageSize;
 
   public:
-    WebSocket(bool compression=true): useCompression(compression), useNaggleAlgo(true),
-                                      clientSending_maxLatency(CLIENTSENDING_MAXLATENCY_DEFAULT),
-                                      websocketTimeoutInMilliSecond(DEFAULT_WEBSOCKET_TIMEOUT)
+    WebSocket(bool compression=true);
 
-    {
-      pthread_mutex_init(&webSocketClientList_mutex, NULL);
-    }
+    /**
+    * Maximum incoming text or binary message size in bytes, per endpoint.
+    * Includes all fragments; control frames have their own RFC 6455 limit.
+    * Default: 16 MiB (unless overridden at library build time).
+    * Zero permits empty data messages only. Changes apply to the next message.
+    * Throws std::invalid_argument if the limit cannot accommodate a trailing NUL.
+    */
+    void setMaxMessageSize(size_t bytes);
+    size_t getMaxMessageSize() const;
 
     virtual ~WebSocket()
     {

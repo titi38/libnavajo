@@ -1,7 +1,7 @@
 
 # rpmbuild -bb --clean --target x86_64 rpmbuild/libnavajo.el7.spec
 
-%define major 1
+%define major 2
 %define updatemajor 0
 
 %define libname libnavajo
@@ -9,7 +9,7 @@
 
 Summary:	C++ framework for Web and RESTfull API development, including a complete, fast and multithreaded HTTP(S) server
 Name:		libnavajo
-Version:	1.8
+Version:	2.0.0
 Release:	1
 License:	LGPLv3
 Group:		System/Libraries
@@ -98,6 +98,9 @@ rm -rf %{buildroot}
 %{_bindir}/navajoPrecompiler
 
 %changelog
+* Tue Dec 15 2026 Thierry Descombes <thierry.descombes@gmail.com> - 2.0.0-1
+- Harden HTTP and WebSocket input handling and add configurable size limits
+- Bump shared library ABI to 2; applications must be rebuilt
 * Thu Sep 23 2021 Julien Courtat <julien.courtat@aqsacom.com> 1.7.1-el7
 - new packaged release 1.7.1
 * Wed Sep 15 2021 Julien Courtat <julien.courtat@aqsacom.com> 1.7.0-el7

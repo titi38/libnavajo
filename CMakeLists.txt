@@ -11,8 +11,8 @@ cmake_minimum_required(VERSION 3.8)
 project(libnavajo)
 
 ###############            version variables           #####################
-set(LIBNAVAJO_MVERSION "1")
-set(LIBNAVAJO_VERSION "1.9-2")
+set(LIBNAVAJO_MVERSION "2")
+set(LIBNAVAJO_VERSION "2.0.0")
 set(LIBNAVAJO_BUILD_DATE `/bin/date +%s`)
 
 ###############            Minimal flags           #####################
@@ -52,8 +52,8 @@ ENDIF(${UNIX})
 
 IF(${APPLE})
   SET(LIBRARY_PROPERTIES ${LIBRARY_PROPERTIES}
-    VERSION "${LIB_VERSION}"
-    SOVERSION "${MAJOR_VERSION}"
+    VERSION "${LIBNAVAJO_VERSION}"
+    SOVERSION "${LIBNAVAJO_MVERSION}"
     SUFFIX ".dylib"
     )
 ENDIF(${APPLE})
