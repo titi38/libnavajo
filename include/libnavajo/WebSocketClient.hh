@@ -14,6 +14,7 @@
 #ifndef WEBSOCKETCLIENT_HH_
 #define WEBSOCKETCLIENT_HH_
 
+#include <atomic>
 #include <queue>
 #include <chrono>
 #include "libnavajo/HttpRequest.hh"
@@ -47,7 +48,7 @@ class WebSocketClient
 
     WebSocket *websocket;
     HttpRequest *request;
-    volatile bool closing;
+    std::atomic<bool> closing;
     pthread_t receivingThreadId, sendingThreadId;
 
     /*
@@ -62,7 +63,9 @@ class WebSocketClient
      */
     pthread_mutex_t closeOnce_mutex;
     bool closeStarted;
+    friend class WebSocket;
     bool closeOnce();
+    void closeClaimed();
 
     // Closing is two-phase: first shutdown() wakes any blocked socket/BIO I/O,
     // then the peer worker(s) are joined before ClientSockData/SSL/BIO is freed.

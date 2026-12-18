@@ -16,6 +16,9 @@
 #include "libnavajo/htonll.h"
 #include "libnavajo/WebSocket.hh"
 #include "libnavajo/WebServer.hh"
+#include <condition_variable>
+#include <mutex>
+#include <map>
 #include <exception>
 #include <limits>
 #include <stdexcept>
@@ -290,10 +293,28 @@ void WebSocketClient::receivingThread()
  * explicit close from the WebSocket owner). Returns true for the caller
  * that should actually perform the teardown.
  */
+// A peer may have detached from the endpoint but still be running its
+// last callback. Wait for these closures before the server releases TLS.
+namespace {
+std::mutex closerMutex;
+std::condition_variable closerDone;
+std::map<WebSocket*, size_t> closers;
+}
+
+void WebSocket::waitForClosers()
+{
+  std::unique_lock<std::mutex> lock(closerMutex);
+  closerDone.wait(lock, [this]{ return !closers.count(this); });
+}
+
 bool WebSocketClient::closeOnce()
 {
   pthread_mutex_lock(&closeOnce_mutex);
   bool first = !closeStarted;
+  if (first) {
+    std::lock_guard<std::mutex> lock(closerMutex);
+    ++closers[websocket];
+  }
   closeStarted = true;
   pthread_mutex_unlock(&closeOnce_mutex);
   return first;
@@ -316,8 +337,10 @@ void WebSocketClient::finalizeClose(bool waitSending, bool waitReceiving)
 {
   // closing must be visible before shutdown: after shutdown, blocked I/O wakes
   // up and both workers must take their exit path rather than parse/send more.
+  pthread_mutex_lock(&sendingQueueMutex);
   closing = true;
   pthread_cond_broadcast(&sendingNotification);
+  pthread_mutex_unlock(&sendingQueueMutex);
   interruptSocket();
 
   // Never free ClientSockData while a peer worker can still be inside
@@ -338,13 +361,21 @@ void WebSocketClient::finalizeClose(bool waitSending, bool waitReceiving)
     request = NULL;
   }
 
+  WebSocket *endpoint = websocket;
+  if (!waitSending || !waitReceiving) pthread_detach(pthread_self());
   delete this;
+  std::lock_guard<std::mutex> lock(closerMutex);
+  if (--closers.at(endpoint) == 0) closers.erase(endpoint);
+  closerDone.notify_all();
 }
 
 void WebSocketClient::closeWS()
 {
-  if (!closeOnce()) return;
+  if (closeOnce()) closeClaimed();
+}
 
+void WebSocketClient::closeClaimed()
+{
   closing = true;
   websocket->removeClient(this);
   websocket->onClosing(this);

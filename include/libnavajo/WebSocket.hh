@@ -28,6 +28,8 @@
 
 class WebSocket
 {
+    friend class WebServer;
+    void waitForClosers();
     std::list<WebSocketClient*> webSocketClientList;
     pthread_mutex_t webSocketClientList_mutex;
     bool useCompression;
@@ -247,11 +249,17 @@ class WebSocket
     {
       pthread_mutex_lock(&webSocketClientList_mutex);
       std::list<WebSocketClient*> clientsToClose;
-      clientsToClose.swap(webSocketClientList);
+      // Claim under the list lock. A peer that has already claimed its
+      // teardown will remove itself and is covered by waitForClosers().
+      for (auto it = webSocketClientList.begin(); it != webSocketClientList.end();) {
+        auto client = it++;
+        if ((*client)->closeOnce())
+          clientsToClose.splice(clientsToClose.end(), webSocketClientList, client);
+      }
       pthread_mutex_unlock(&webSocketClientList_mutex);
 
       for (std::list<WebSocketClient*>::iterator it = clientsToClose.begin(); it != clientsToClose.end(); ++it)
-        (*it)->closeWS();
+        (*it)->closeClaimed();
     }
 
     /**
@@ -287,7 +295,7 @@ class WebSocket
       pthread_mutex_lock(&webSocketClientList_mutex);
       for (std::list<WebSocketClient*>::iterator it = webSocketClientList.begin(); it != webSocketClientList.end(); ++it)
       {
-        if ((*it)->getHttpRequest() == request)
+        if ((*it)->getHttpRequest() == request && (*it)->closeOnce())
         {
           clientToClose = *it;
           webSocketClientList.erase(it);
@@ -297,7 +305,7 @@ class WebSocket
       pthread_mutex_unlock(&webSocketClientList_mutex);
 
       if (clientToClose != NULL)
-        clientToClose->closeWS();
+        clientToClose->closeClaimed();
     }
 
     /**

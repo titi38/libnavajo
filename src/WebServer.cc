@@ -15,6 +15,10 @@
 
 
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <future>
+#include <set>
+#include <system_error>
 
 #include <pthread.h>
 #include <ctype.h>
@@ -122,10 +126,30 @@ namespace
 
 /*********************************************************************/
 
-WebServer::WebServer(): sslCtx(NULL), s_server_session_id_context(1),
+// State lives for one service run. One control thread joins, concurrent
+// callers wait on its completion without retaining a pointer to the server.
+struct WebServer::Run {
+  std::vector<pthread_t> workers;
+  std::set<int> active;
+  bool joining = false;
+  std::promise<void> done;
+  std::shared_future<void> completion = done.get_future().share();
+};
+
+namespace {
+thread_local WebServer *httpOwner = nullptr;
+thread_local int httpFd = -1;
+
+void joinServerThread(pthread_t id) {
+  // Returning on a failed join could let the owner destroy live repositories.
+  if (pthread_join(id, nullptr) != 0) std::terminate();
+}
+}
+
+WebServer::WebServer(): threadWebServer(), sslCtx(NULL), s_server_session_id_context(1),
                         tokDecodeCallback(NULL), authBearTokDecExpirationCb(NULL), authBearTokDecScopesCb(NULL),
                         authBearerEnabled(false),
-                        httpdAuth(false), exiting(false), exitedThread(0),
+                        httpdAuth(false), exiting(false), run(nullptr),
                         nbServerSock(0), disableIpV4(false), disableIpV6(false),
                         socketTimeoutInSecond(DEFAULT_HTTP_SERVER_SOCKET_TIMEOUT), tcpPort(DEFAULT_HTTP_PORT),
                         threadsPoolSize(64), mutipartMaxCollectedDataLength( 20*1024 ),
@@ -1085,6 +1109,8 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
 
         HttpRequest* request=new HttpRequest(requestMethod, urlBuffer, requestParams, requestCookies, requestExtraHeaders, requestOrigin, username, client, mimeType, &payload, mutipartContentParser);
 
+        // The endpoint may synchronously close or transfer the descriptor.
+        untrack(client->socketId);
         webSocket->newConnectionRequest(request);
 
         if (urlBuffer != NULL) free (urlBuffer);
@@ -1719,30 +1745,92 @@ u_short WebServer::init()
 }
 
 
-/***********************************************************************
-* exit: Stop http server
-***********************************************************************/
-
-void WebServer::exit()
+WebServer::~WebServer()
 {
-  pthread_mutex_lock( &clientsQueue_mutex );
-  exiting=true;
+  if (httpOwner == this) std::terminate();
+  stopService();
+  pthread_cond_destroy(&clientsQueue_cond);
+  pthread_mutex_destroy(&clientsQueue_mutex);
+  pthread_mutex_destroy(&peerDnHistory_mutex);
+  pthread_mutex_destroy(&usersAuthHistory_mutex);
+  pthread_mutex_destroy(&tokensAuthHistory_mutex);
+}
 
-  for (std::map<std::string, WebSocket *>::iterator it=webSocketEndPoints.begin(); it!=webSocketEndPoints.end(); ++it)
-    it->second->removeAllClients();
-
-  while (nbServerSock>0)
-  {
-    shutdown ( server_sock[ --nbServerSock ], 2 ) ;
-    close (server_sock[ nbServerSock ]);
+void WebServer::startService()
+{
+  std::unique_ptr<Run> next(new Run);
+  pthread_mutex_lock(&clientsQueue_mutex);
+  if (run) {
+    pthread_mutex_unlock(&clientsQueue_mutex);
+    return;
   }
-  pthread_mutex_unlock( &clientsQueue_mutex );
+  exiting = false;
+  run = next.get();
+  const int rc = pthread_create(&threadWebServer, nullptr, startThread, this);
+  if (rc) run = nullptr;
+  else next.release();
+  pthread_mutex_unlock(&clientsQueue_mutex);
+  if (rc) throw std::system_error(rc, std::generic_category(), "WebServer start");
+}
 
-  if (sslEnabled)
-  {
-    SSL_CTX_free(sslCtx);
-    sslCtx = NULL;
+bool WebServer::isRunning()
+{
+  pthread_mutex_lock(&clientsQueue_mutex);
+  const bool running = run && !exiting;
+  pthread_mutex_unlock(&clientsQueue_mutex);
+  return running;
+}
+
+void WebServer::wait() { finish(false); }
+void WebServer::stopService() { finish(true); }
+
+// Retain the entry point referenced by the previous inline stopService().
+void WebServer::exit() { finish(true); }
+
+void WebServer::finish(bool requestStop)
+{
+  pthread_mutex_lock(&clientsQueue_mutex);
+  // Older inline startService() can publish its thread before entry.
+  if (!run && threadWebServer != pthread_t()) run = new Run;
+  Run *current = run;
+  if (!current) {
+    pthread_mutex_unlock(&clientsQueue_mutex);
+    return;
   }
+  if (requestStop && !exiting.exchange(true)) {
+    // Interrupt I/O, including a stalled TLS handshake. Only the worker
+    // closes its own socket. No SSL object is freed by this thread.
+    for (int fd : current->active) shutdown(fd, SHUT_RDWR);
+    pthread_cond_broadcast(&clientsQueue_cond);
+  }
+  if (httpOwner == this || pthread_equal(pthread_self(), threadWebServer)) {
+    pthread_mutex_unlock(&clientsQueue_mutex);
+    return; // callback may request stop, but cannot wait for itself
+  }
+  if (current->joining) {
+    auto completion = current->completion;
+    pthread_mutex_unlock(&clientsQueue_mutex);
+    completion.wait();
+    return;
+  }
+  current->joining = true;
+  const pthread_t id = threadWebServer;
+  pthread_mutex_unlock(&clientsQueue_mutex);
+  joinServerThread(id);
+  pthread_mutex_lock(&clientsQueue_mutex);
+  run = nullptr;
+  threadWebServer = pthread_t();
+  pthread_mutex_unlock(&clientsQueue_mutex);
+  current->done.set_value();
+  delete current;
+}
+
+void WebServer::untrack(int fd)
+{
+  pthread_mutex_lock(&clientsQueue_mutex);
+  run->active.erase(fd);
+  pthread_mutex_unlock(&clientsQueue_mutex);
+  httpFd = -1;
 }
 
 /***********************************************************************
@@ -1867,7 +1955,7 @@ bool WebServer::isAuthorizedDN(const std::string str)
 void WebServer::poolThreadProcessing()
 {
   X509 *peer=NULL;
-  bool authSSL=false;
+  httpOwner = this;
 
   sigset_t set;
   sigemptyset(&set);
@@ -1886,6 +1974,10 @@ void WebServer::poolThreadProcessing()
     // clientsQueue is not empty
     ClientSockData* client = clientsQueue.front();
     clientsQueue.pop();
+    httpFd = client->socketId;
+    run->active.insert(httpFd);
+    pthread_mutex_unlock(&clientsQueue_mutex);
+    bool authSSL = false;
     client->bio = NULL;
     client->ssl = NULL;
 
@@ -1897,7 +1989,6 @@ void WebServer::poolThreadProcessing()
       {
         NVJ_LOG->append(NVJ_DEBUG,"BIO_new_socket failed !");
         freeClientSockData(client);
-        pthread_mutex_unlock( &clientsQueue_mutex );
         continue;
       }
 
@@ -1906,7 +1997,6 @@ void WebServer::poolThreadProcessing()
         NVJ_LOG->append(NVJ_DEBUG,"SSL_new failed !");
         BIO_free(bio);
         freeClientSockData(client);
-        pthread_mutex_unlock( &clientsQueue_mutex );
         continue;
       }
 
@@ -1922,7 +2012,6 @@ void WebServer::poolThreadProcessing()
         if (sslmsg != NULL) msg+=": "+std::string(sslmsg);
         NVJ_LOG->append(NVJ_DEBUG,msg);
         freeClientSockData(client);
-        pthread_mutex_unlock( &clientsQueue_mutex );
         continue;
       }
 
@@ -1964,39 +2053,37 @@ void WebServer::poolThreadProcessing()
         std::string msg = getHttpHeader( "403 Forbidden Client Certificate Required", 0, false);
         httpSend(client, (const void*) msg.c_str(), msg.length());
         freeClientSockData(client);
-        pthread_mutex_unlock( &clientsQueue_mutex );
         continue;
       }
     }
-
-    pthread_mutex_unlock( &clientsQueue_mutex );
 
     setSocketTcpNoDelay(client->socketId, true);
 
     if (accept_request(client, authSSL))
       freeClientSockData (client);
   }
-  pthread_mutex_lock( &clientsQueue_mutex );
-  exitedThread++;
-  pthread_mutex_unlock( &clientsQueue_mutex );
+  httpOwner = nullptr;
 }
-
-
-/***********************************************************************
-* initPoolThreads: 
-************************************************************************/
 
 void WebServer::initPoolThreads()
 {
-  pthread_t newthread;
-  for (unsigned i=0; i<threadsPoolSize; i++)
-  {
-    create_thread( &newthread, WebServer::startPoolThread, static_cast<void *>(this) );
-    usleep(500);
+  const size_t count = threadsPoolSize;
+  run->workers.reserve(count);
+  pthread_attr_t attr;
+  if (pthread_attr_init(&attr)) std::terminate();
+  pthread_attr_setstacksize(&attr, 512 * 1024);
+  for (size_t i = 0; i < count && !exiting; ++i) {
+    pthread_t id;
+    const int rc = pthread_create(&id, &attr, startPoolThread, this);
+    if (rc) {
+      NVJ_LOG->append(NVJ_ERROR, "WebServer: failed to create HTTP worker");
+      break;
+    }
+    run->workers.push_back(id);
   }
-  exitedThread=0;
+  pthread_attr_destroy(&attr);
+  if (run->workers.empty()) exiting = true;
 }
-
 
 /***********************************************************************
 * startThread: Launch http server
@@ -2017,8 +2104,11 @@ void WebServer::threadProcessing()
 {
   int client_sock=0;
 
-  exiting=false;
-  exitedThread=0; 
+  // Synchronize with startService publishing the thread ID.
+  pthread_mutex_lock(&clientsQueue_mutex);
+  if (!run) run = new Run; // legacy inline startService
+  pthread_mutex_unlock(&clientsQueue_mutex);
+  if (exiting) return;
 
   struct sockaddr_storage clientAddress;
   socklen_t clientAddressLength = sizeof(clientAddress);
@@ -2030,8 +2120,8 @@ void WebServer::threadProcessing()
 
   ushort port=init();
 
-  initPoolThreads();
   httpdAuth = authLoginPwdList.size() ;
+  initPoolThreads();
 
   char buf[300]; snprintf(buf, 300, "WebServer : Listen on port %d", port);
   NVJ_LOG->append(NVJ_DEBUG,buf);
@@ -2045,6 +2135,11 @@ void WebServer::threadProcessing()
 
   for ( idx = 0; idx < nbServerSock; idx++ )
   {
+      // Only the accept thread accesses listening descriptors. A readiness
+      // race must not leave accept blocked when stop is requested.
+      const int flags = fcntl(server_sock[idx], F_GETFL);
+      if (flags < 0 || fcntl(server_sock[idx], F_SETFL, flags | O_NONBLOCK) < 0)
+        fatalError("WebServer: nonblocking listener");
       pfd[ idx ].fd = server_sock[ idx ];
       pfd[ idx ].events  = POLLIN;
       pfd[ idx ].revents = 0;
@@ -2054,19 +2149,30 @@ void WebServer::threadProcessing()
   {
     do
     {
-      status = poll( pfd, nbServerSock, 500 );
+      status = poll( pfd, nbServerSock, 100 );
     }
     while ( ( status < 0 ) && ( errno == EINTR ) && !exiting );
 
+    if (status <= 0) continue;
     for ( idx = 0; idx < nbServerSock && !exiting; idx++ )
     {
 
       if ( !(pfd[idx].revents & POLLIN) )
               continue;
 
+      clientAddressLength = sizeof(clientAddress);
       client_sock = accept(pfd[idx].fd,
                        (struct sockaddr*)&clientAddress, &clientAddressLength);
 
+      if (client_sock < 0) continue;
+      if (exiting) { close(client_sock); break; }
+      // BSD can inherit O_NONBLOCK from the listener.
+      const int flags = fcntl(client_sock, F_GETFL);
+      if (flags < 0 || ((flags & O_NONBLOCK) &&
+          fcntl(client_sock, F_SETFL, flags & ~O_NONBLOCK) < 0)) {
+        close(client_sock);
+        continue;
+      }
       IpAddress webClientAddr;
               
       if ( clientAddress.ss_family == AF_INET )
@@ -2081,7 +2187,7 @@ void WebServer::threadProcessing()
         webClientAddr.ip.v6=((struct sockaddr_in6 *)&clientAddress)->sin6_addr;
       }
 
-      if (exiting) { close(pfd[idx].fd); break; };
+
     
       if ( hostsAllowed.size() 
         && !isIpBelongToIpNetwork(webClientAddr, hostsAllowed ) )
@@ -2094,9 +2200,6 @@ void WebServer::threadProcessing()
       //
 
       updatePeerIpHistory(webClientAddr);
-      if (client_sock == -1)
-        NVJ_LOG->appendUniq(NVJ_ERROR, "WebServer : An error occurred when attempting to access the socket (accept == -1)");
-      else
       {
         if (socketTimeoutInSecond)
           if (!setSocketSndRcvTimeout(client_sock, socketTimeoutInSecond, 0))
@@ -2121,16 +2224,27 @@ void WebServer::threadProcessing()
     }
   }
 
-  while (exitedThread != threadsPoolSize)
-  {
-    pthread_cond_broadcast (& clientsQueue_cond);
-    usleep(500);
+  free(pfd);
+  while (nbServerSock) close(server_sock[--nbServerSock]);
+
+  // No new clients. Retire queued sockets and finish every in-flight
+  // request before touching endpoint state or releasing the TLS context.
+  std::queue<ClientSockData*> pending;
+  pthread_mutex_lock(&clientsQueue_mutex);
+  pending.swap(clientsQueue);
+  pthread_cond_broadcast(&clientsQueue_cond);
+  pthread_mutex_unlock(&clientsQueue_mutex);
+  while (!pending.empty()) {
+    freeClientSockData(pending.front());
+    pending.pop();
   }
-
-  // Exiting...
-  free (pfd);
-
-  pthread_mutex_destroy(&clientsQueue_mutex);
+  for (pthread_t worker : run->workers) joinServerThread(worker);
+  for (auto& endpoint : webSocketEndPoints) endpoint.second->removeAllClients();
+  for (auto& endpoint : webSocketEndPoints) endpoint.second->waitForClosers();
+  if (sslCtx) {
+    SSL_CTX_free(sslCtx);
+    sslCtx = nullptr;
+  }
 }
 
 /***********************************************************************/
@@ -2147,6 +2261,7 @@ void WebServer::closeSocket(ClientSockData* client)
     }
   }
   shutdown (client->socketId, SHUT_RDWR);      
+  if (httpOwner && httpFd == client->socketId) httpOwner->untrack(httpFd);
   close(client->socketId);
   client->socketId = 0;
 }

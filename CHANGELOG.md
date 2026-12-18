@@ -1,3 +1,10 @@
+## [2.0.1] - Unreleased
+
+- Join the HTTP pool and listener before returning from stopService on a control thread.
+- Coordinate concurrent wait/stop, interrupt blocked clients, drain the accept queue and close endpoints before TLS cleanup.
+- Block termination signals and use sigwait in examples. Run tests/run-server-shutdown.sh against the build directory.
+- Rebuild consumers including ZNeTS to replace the old inline lifecycle methods. Keep repositories and endpoints alive through stopService. Call wait and stopService outside callbacks and signal handlers.
+
 ## [2.0.0] - Unreleased
 
 - Validate HTTP Content-Length and bound incoming request bodies (64 MiB by default).

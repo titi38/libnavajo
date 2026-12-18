@@ -88,10 +88,13 @@ class WebServer
 
     bool httpdAuth;
     
-    volatile bool exiting;
-    volatile size_t exitedThread;
-    volatile int server_sock [ 3 ];
-    volatile size_t nbServerSock;
+    std::atomic<bool> exiting;
+    struct Run;
+    Run *run; // replaces the old size_t counter on supported LP64 targets
+    void finish(bool requestStop);
+    void untrack(int fd);
+    int server_sock [ 3 ];
+    size_t nbServerSock;
     
     const static char authStr[];
     const static char authBearerStr[];
@@ -314,40 +317,13 @@ class WebServer
     */ 
     inline std::map<std::string,time_t>& getPeerDnHistory() { return peerDnHistory; };
  
-    /**
-    * startService: the webserver starts
-    */ 
-    void startService()
-    {
-      NVJ_LOG->append(NVJ_INFO, "WebServer: Service is starting !");
-      create_thread( &threadWebServer, WebServer::startThread, this );
-    };
-    
-    /**
-    * stopService: the webserver stops
-    */ 
-    void stopService() 
-    {
-      NVJ_LOG->append(NVJ_INFO, "WebServer: Service is stopping !");
-      exit();
-      threadWebServer=0;
-    };
-    
-    /**
-    * wait until the webserver is stopped
-    */ 
-    void wait()
-    {
-      wait_for_thread(threadWebServer);
-    };
-
-    /**
-    * is the webserver runnning ?
-    */ 
-    bool isRunning()
-    {
-      return threadWebServer != 0;
-    }
+    ~WebServer();
+    void startService();
+    // Control threads only. Keep repositories and endpoints alive until
+    // stopService returns. Never call blocking methods from signal handlers.
+    void stopService();
+    void wait();
+    bool isRunning();
 
     static bool httpSend(ClientSockData *client, const void *buf, size_t len);
     static bool httpSend2(ClientSockData *client,

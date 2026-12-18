@@ -20,10 +20,7 @@
 
 WebServer *webServer = NULL;
 
-void exitFunction( int dummy )
-{
-   if (webServer != NULL) webServer->stopService();
-}
+
 
 /***********************************************************************/
 
@@ -140,8 +137,11 @@ class MyWebSocket : public WebSocket
 int main()
 {
   // connect signals
-  signal( SIGTERM, exitFunction );
-  signal( SIGINT, exitFunction );
+  sigset_t stopSignals;
+  sigemptyset(&stopSignals);
+  sigaddset(&stopSignals, SIGTERM);
+  sigaddset(&stopSignals, SIGINT);
+  if (pthread_sigmask(SIG_BLOCK, &stopSignals, nullptr)) return 1;
   
   NVJ_LOG->addLogOutput(new LogStdOutput);
   //NVJ_LOG->addLogOutput(new LogFile("/var/log/navajo.log"));
@@ -176,7 +176,11 @@ int main()
 
   // Your Processing here !
   //...
-  webServer->wait();
+  int received = 0;
+  const int result = sigwait(&stopSignals, &received);
+  webServer->stopService();
+  delete webServer;
+  if (result) return 1;
   LogRecorder::freeInstance();
   return 0;
 }
