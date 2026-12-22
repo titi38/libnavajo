@@ -19,22 +19,32 @@ namespace MPFD {
 
 class Parser {
 public:
-  static const int StoreUploadedFilesInFilesystem = 1, StoreUploadedFilesInMemory = 2;
+  /// Storage policies for uploaded files.
+  static const int StoreUploadedFilesInFilesystem = 1;
+  /// Retain the file contents in memory.
+  static const int StoreUploadedFilesInMemory = 2;
 
 
   Parser();
   ~Parser();
 
+  /// Extract the multipart delimiter from Content-Type.
   void SetContentType( const std::string type );
 
+  /// Feed a chunk to the bounded multipart collector.
   void AcceptSomeData( const char *data, const long length );
 
 
+  /// Limit the size of the working collector in bytes.
   void SetMaxCollectedDataLength( long max );
+  /// Set the directory for temporary uploads.
   void SetTempDirForFileUpload( std::string dir );
+  /// Select storage for subsequent file parts.
   void SetUploadedFilesStorage( int where );
 
+  /// Return a map of borrowed field pointers.
   std::map<std::string, Field *> GetFieldsMap();
+  /// Look up a borrowed field by name or return null.
   Field *GetField( std::string Name );
 
 private:

@@ -20,7 +20,8 @@
   /**
   * add - add an entry to the LogRecorder
   * \param l - type of entry
-  * \param m - message
+  * @param message Log message.
+  * @param details Additional context.
   */
   void LogFile::append(const NvjLogSeverity& /*l*/, const std::string& message, const std::string& /*details*/)
   {

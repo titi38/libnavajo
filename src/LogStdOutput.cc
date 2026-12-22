@@ -14,13 +14,21 @@
 #include <stdio.h>
 #include "libnavajo/LogStdOutput.hh"
 
+/// Red console escape sequence.
 #define RED   "\x1B[31m"
+/// Green console escape sequence.
 #define GRN   "\x1B[32m"
+/// Yellow console escape sequence.
 #define YEL   "\x1B[33m"
+/// Blue console escape sequence.
 #define BLU   "\x1B[34m"
+/// Magenta console escape sequence.
 #define MAG   "\x1B[35m"
+/// Cyan console escape sequence.
 #define CYN   "\x1B[36m"
+/// White console escape sequence.
 #define WHT   "\x1B[37m"
+/// Restore default console attributes.
 #define RESET "\x1B[0m"
 
 
@@ -28,7 +36,8 @@
   /**
   * append - append a message
   * \param l - LogSeverity
-  * \param m - message
+  * @param message Log message.
+  * @param details Additional context.
   */
   void LogStdOutput::append(const NvjLogSeverity& l, const std::string& message, const std::string& /*details*/)
   {

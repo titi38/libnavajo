@@ -35,6 +35,7 @@ class LocalRepository : public WebRepository
 
     
   public:
+    /// Index a local directory under a URL alias.
     LocalRepository (const std::string& alias, const std::string& dirPath);
     virtual ~LocalRepository () { };
 

@@ -80,7 +80,7 @@ class DynamicRepository : public WebRepository
 
     /**
     * Add new page to the repository
-    * @param name: the url (from the document root)
+    * @param url: the url (from the document root)
     * @param page: the DynamicPage instance responsible for content generation
     * @param takeOwnership: true if the repository must delete the DynamicPage instance
     */

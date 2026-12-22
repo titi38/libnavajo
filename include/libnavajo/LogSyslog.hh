@@ -21,6 +21,7 @@
 
 #include "libnavajo/LogOutput.hh"
 
+/// Maximum syslog identifier buffer size.
 #define MAX_SYSLOG_ID_SIZE 30
 
   /**

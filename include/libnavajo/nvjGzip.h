@@ -24,12 +24,14 @@
  #include "zlibPatchOldVersion.h"
 #endif
 
+/// Working buffer size in bytes for zlib.
 #define CHUNK 16384
 
 
 
 //********************************************************
 
+/// Compress bytes into an allocated output buffer.
 inline size_t nvj_gzip( unsigned char** dst, const unsigned char* src, const size_t sizeSrc, bool rawDeflateData=false )
 {
   z_stream strm;
@@ -88,6 +90,7 @@ inline size_t nvj_gzip( unsigned char** dst, const unsigned char* src, const siz
 
 //********************************************************
 
+/// Decompress bytes into an allocated output buffer.
 inline size_t nvj_gunzip( unsigned char** dst, const unsigned char* src, const size_t sizeSrc, bool rawDeflateData=false )
 {
   z_stream strm;
@@ -161,6 +164,7 @@ inline size_t nvj_gunzip( unsigned char** dst, const unsigned char* src, const s
 
 //----------------------------------------------------------------------------------------
   
+  /// Deflate a WebSocket payload using the supplied stream.
   inline size_t nvj_gzip_websocket_v2( unsigned char** dst, const unsigned char* src, const size_t sizeSrc, z_stream* pstream=NULL, const unsigned int sizeChunk = CHUNK)
   {
 
@@ -235,12 +239,14 @@ inline size_t nvj_gunzip( unsigned char** dst, const unsigned char* src, const s
 
   //********************************************************
 
+  /// Release the deflater state.
   inline void nvj_end_stream(z_stream* pstream=NULL){
     (void)deflateEnd(pstream);
   }
 
   //********************************************************
 
+  /// Initialize a deflater with the requested wrapper and strategy.
   inline void nvj_init_stream(z_stream* pstream=NULL, bool rawDeflateData=false, int level=Z_BEST_COMPRESSION, int strategy=Z_DEFAULT_STRATEGY ){
         (*pstream).zalloc = Z_NULL;
         (*pstream).zfree = Z_NULL;
@@ -251,6 +257,7 @@ inline size_t nvj_gunzip( unsigned char** dst, const unsigned char* src, const s
 
    //********************************************************
 
+/// Inflate a WebSocket payload with an optional dictionary.
 inline size_t nvj_gunzip_websocket_v2( unsigned char** dst, const unsigned char* src,  size_t sizeSrc, bool rawDeflateData=false, unsigned char* dictionary = NULL, unsigned int* dictLength = NULL, const unsigned int sizeChunk = CHUNK)
 {
   z_stream strm;

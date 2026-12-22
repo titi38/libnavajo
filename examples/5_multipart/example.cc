@@ -15,6 +15,10 @@
 #include <string.h> 
 #include <sstream>
 #include <iomanip>
+#include <mutex>
+#include <sys/stat.h>
+#include <cerrno>
+#include <cstdio>
 #include "libnavajo/libnavajo.hh"
 #include "libnavajo/LogStdOutput.hh"
 
@@ -23,6 +27,8 @@
 WebServer *webServer = NULL;
 
 LocalRepository *myUploadRepo = NULL;
+// Serialize publication and listing. Dropzone can submit several files at once.
+static std::mutex uploadMutex;
 
 
 
@@ -64,35 +70,50 @@ class MyDynamicRepository : public DynamicRepository
     {
       bool getPage(HttpRequest* request, HttpResponse *response)
       {
-        if (!request->isMultipartContent())
-          return false;
-
-        MPFD::Parser *parser=request->getMPFDparser();
-
-        std::map<std::string,MPFD::Field *> fields=parser->GetFieldsMap();
-        std::map<std::string,MPFD::Field *>::iterator it;
-        for (it=fields.begin();it!=fields.end();it++) 
-        {
-          if (fields[it->first]->GetType()==MPFD::Field::TextType)
-            NVJ_LOG->append(NVJ_INFO, "Got text field: [" + it->first + "], value: [" + fields[it->first]->GetTextTypeContent() + "]");
-          else
-          {
-            NVJ_LOG->append(NVJ_INFO, "Got file field: [" + it->first + "] Filename:[" + fields[it->first]->GetFileName() + "] TempFilename:["  + fields[it->first]->GetTempFileName() + "]\n");
-
-            // Copy files to upload directory
-            std::ifstream  src( fields[it->first]->GetTempFileName().c_str(), std::ios::binary);
-	    std::string dstFilename= std::string(UPLOAD_DIR)+'/'+fields[it->first]->GetFileName();
-            std::ofstream  dst( dstFilename.c_str(), std::ios::binary);
-            if (!src || !dst)
-              NVJ_LOG->append(NVJ_ERROR, "Copy error: check read/write permissions");
-            else
-              dst << src.rdbuf();
-            src.close();
-            dst.close();
-            myUploadRepo->reload();
-          }
+        response->setMimeType("text/plain");
+        if (!request->isMultipartContent()) {
+          response->setHttpReturnCode(400);
+          return fromString("Expected multipart/form-data", response);
         }
-        return true;
+        // Dropzone sends one file per POST. Publish only complete copies.
+        MPFD::Field *field = request->getMPFDparser()->GetField("file");
+        if (!field || field->GetType() != MPFD::Field::FileType) {
+          response->setHttpReturnCode(400);
+          return fromString("Missing file field", response);
+        }
+        const std::string name = field->GetFileName();
+        if (name.empty() || name == "." || name == ".." ||
+            name.find_first_of("/\\") != std::string::npos ||
+            name.find('\0') != std::string::npos) {
+          response->setHttpReturnCode(400);
+          return fromString("Invalid filename", response);
+        }
+
+        std::lock_guard<std::mutex> guard(uploadMutex);
+        const std::string target = std::string(UPLOAD_DIR) + "/" + name;
+        char staging[] = UPLOAD_DIR "/.pending-XXXXXX";
+        std::ifstream src(field->GetTempFileName(), std::ios::binary);
+        int fd = src ? mkstemp(staging) : -1;
+        FILE *dst = fd < 0 ? NULL : fdopen(fd, "wb");
+        bool ok = dst != NULL;
+        if (dst) {
+          char buf[32768];
+          while (ok && src) {
+            src.read(buf, sizeof(buf));
+            const size_t n = static_cast<size_t>(src.gcount());
+            ok = fwrite(buf, 1, n, dst) == n;
+          }
+          ok = fclose(dst) == 0 && ok && src.eof() && !src.bad();
+        } else if (fd >= 0) {
+          close(fd);
+        }
+        if (!ok || rename(staging, target.c_str()) != 0) {
+          if (fd >= 0) std::remove(staging);
+          response->setHttpReturnCode(500);
+          return fromString("Could not save uploaded file", response);
+        }
+        myUploadRepo->reload();
+        return fromString("OK", response);
       }
 
     } uploader;
@@ -103,6 +124,7 @@ class MyDynamicRepository : public DynamicRepository
       bool getPage(HttpRequest* request, HttpResponse *response)
       {
         std::string json = "{ \"data\" : [";
+        std::lock_guard<std::mutex> guard(uploadMutex);
         std::set< std::string >* filenames = myUploadRepo->getFilenames();
         std::set<std::string>::iterator it = filenames->begin(); 
         while (it != filenames->end())
@@ -139,6 +161,10 @@ int main()
   
   NVJ_LOG->addLogOutput(new LogStdOutput);
 
+  if (mkdir(UPLOAD_DIR, 0755) != 0 && errno != EEXIST) {
+    perror(UPLOAD_DIR);
+    return 1;
+  }
   webServer = new WebServer;
   //webServer->setUseSSL(true, "../myCert.pem");
   

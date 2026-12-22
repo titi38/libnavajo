@@ -51,12 +51,15 @@ class HttpSession
   
   public:
 
+    /// Set session lifetime in seconds.
     inline static void setSessionLifeTime(const time_t sec) { sessionLifeTime = sec; };
 
+    /// Return session lifetime in seconds.
     inline static time_t getSessionLifeTime() { return sessionLifeTime; };
 
     /**********************************************************************/
 
+    /// Create a session and return its identifier by reference.
     static void create(std::string& id)
     {
 
@@ -92,6 +95,7 @@ class HttpSession
     
     /**********************************************************************/
 
+    /// Refresh a session expiry deadline.
     static void updateExpiration(const std::string& id)
     {
       time_t *expiration=(time_t*)getAttribute(id, "session_expiration");
@@ -101,6 +105,7 @@ class HttpSession
 
     /**********************************************************************/
 
+    /// Suspend expiry while the session is in use.
     static void noExpiration(const std::string& id)
     {
       time_t *expiration=(time_t*)getAttribute(id, "session_expiration");
@@ -110,6 +115,7 @@ class HttpSession
 
     /**********************************************************************/
 
+    /// Discard sessions past their deadline.
     static void removeExpiredSession()
     {
 
@@ -137,6 +143,7 @@ class HttpSession
 
     /**********************************************************************/
 
+    /// Release all sessions and their attributes.
     static void removeAllSession()
     {
       pthread_mutex_lock( &sessions_mutex );
@@ -151,6 +158,7 @@ class HttpSession
       pthread_mutex_unlock( &sessions_mutex );
     }
     
+    /// Check for an existing session identifier.
     static bool find(const std::string& id)
     {
 
@@ -166,6 +174,7 @@ class HttpSession
     
     /**********************************************************************/
     
+    /// Remove a session and release its attributes.
     static void remove(const std::string& sid)
     {
       pthread_mutex_lock( &sessions_mutex );
@@ -179,6 +188,7 @@ class HttpSession
 
     /**********************************************************************/
 
+    /// Store an object owned by the session.
     static void setObjectAttribute ( const std::string &sid, const std::string &name, SessionAttributeObject *sessionAttributeObject )
     {
       pthread_mutex_lock( &sessions_mutex );
@@ -208,6 +218,7 @@ class HttpSession
 
     /**********************************************************************/
 
+    /// Store a session-owned allocation released with free.
     static void setAttribute ( const std::string &sid, const std::string &name, void* value )
     {
       pthread_mutex_lock( &sessions_mutex );
@@ -237,6 +248,7 @@ class HttpSession
 
     /**********************************************************************/
 
+    /// Look up a borrowed object attribute.
     static SessionAttributeObject *getObjectAttribute( const std::string &sid, const std::string &name )
     {
       pthread_mutex_lock( &sessions_mutex );
@@ -254,6 +266,7 @@ class HttpSession
 
     /**********************************************************************/
 
+    /// Look up a borrowed data pointer.
     static void *getAttribute( const std::string &sid, const std::string &name )
     {
       pthread_mutex_lock( &sessions_mutex );
@@ -271,6 +284,7 @@ class HttpSession
 
     /**********************************************************************/
     
+    /// Release all attributes in the supplied map.
     static void removeAllAttribute( std::map <std::string, SessionAttribute>* attributesMap)
     {
       std::map <std::string, SessionAttribute>::iterator iter = attributesMap->begin();
@@ -286,6 +300,7 @@ class HttpSession
 
     /**********************************************************************/
     
+    /// Remove one named attribute.
     static void removeAttribute( const std::string &sid, const std::string &name )
     {
       pthread_mutex_lock( &sessions_mutex );
@@ -309,6 +324,7 @@ class HttpSession
 
     /**********************************************************************/
     
+    /// List attribute names for a session.
     static std::vector<std::string> getAttributeNames( const std::string &sid )
     {
       pthread_mutex_lock( &sessions_mutex );
@@ -327,6 +343,7 @@ class HttpSession
     
     /**********************************************************************/
     
+    /// Print session information for diagnostics.
     static void printAll()
     {
       pthread_mutex_lock( &sessions_mutex );

@@ -13,7 +13,9 @@
     <script src="https://maxcdn.bootstrapcdn.com/bootstrap/3.3.5/js/bootstrap.min.js"></script>
     
     <script type="text/javascript">
-    var conn;
+    var conn = null;
+    var loginPending = false;
+    var logoutRequested = false;
         
     function infoMessage(message)
     {
@@ -29,7 +31,7 @@
     function errorMessage(message)
     {
       $("#statusMsg").attr('class', 'alert alert-danger');
-      $("#statusMsg").html("<span class='glyphicon glyphicon-exclamation-sign' aria-hidden='true'></span> <span class='sr-only'>Error:</span>"+message);
+      $("#statusMsg").text(message);
     }
     
     function userLoggedIn()
@@ -39,6 +41,7 @@
      $("#btn-login").hide();
      $("#btn-disconnect").show();
      $("#login-username").prop("disabled", true);
+     $("#login-password").prop("disabled", false);
      $("#userMessage").html($("#login-username").val());
      clearMessage();
      clearUserMessage()
@@ -51,7 +54,8 @@
      $("#btn-login").show();
      $("#btn-disconnect").hide();
      $("#login-username").prop("disabled", false);
-     infoMessage("You have been disconnected");
+     $("#btn-login").prop("disabled", false);
+     $("#login-password").prop("disabled", false);
      disconnectUserMessage(); 
     }
   
@@ -70,106 +74,123 @@
       $("#chat-area").append("<span class='badge'>"+username+"</span> "+message+"<BR/>");
     }
     
+    function loginFailed(message)
+    {
+      loginPending = false;
+      userDisconnect();
+      errorMessage(message);
+    }
+
     function connect()
     {
-      $.ajax(
-      {
+      // Do not create two login requests or two WebSocket connections.
+      if (loginPending || conn) return;
+      loginPending = true;
+      var credentials = { login: $("#login-username").val(),
+                          pass: $("#login-password").val() };
+      $("#btn-login, #login-username, #login-password").prop("disabled", true);
+      infoMessage("Please Wait...");
+      $.ajax({
         type: "POST",
         url: "connect.txt",
-        data: "login="+$("#login-username").val()+"&pass="+$("#login-password").val(),
-        success: function(html){    
-          if(html=='authOK')
+        data: credentials,
+        success: function(html) {
+          if (html === 'authOK')
             connectWS();
-          else 
-            errorMessage("Bad username or password.");
+          else
+            loginFailed("Bad username or password.");
         },
-        beforeSend:function()
-        {
-          infoMessage("Please Wait...");
+        error: function(xhr) {
+          loginFailed("Login request failed (HTTP " + xhr.status + ").");
         }
       });
     }
 
     function disconnect()
     {
-      $.ajax({
-        url : 'disconnect.txt',
-        success : function(value) { 
-        }
-      });
-      closeWS();
-      userDisconnect();      
-    };
-    
+      if (!conn || logoutRequested) return;
+      logoutRequested = true;
+      // Wait until the WebSocket closes before deleting the session.
+      conn.close(1000);
+    }
+
     function connectWS()
     {
-      if (window["WebSocket"]) 
-      {
-          var path = new String (location.pathname);
-          var idx = path.lastIndexOf('/');
-          if (idx > 0)
-            path = path.substr(0,idx);
-          else
-            path = '/';
-
-          conn = new WebSocket((window.location.protocol=='https:'?'wss://':'ws://') + location.host + path + 'wschat');
-          conn.onopen = function()
-          {
-            userLoggedIn();
-          }
-          conn.onclose = function(evt)
-          {
-            errorMessage("Connection closed by server");
-            disconnect();
-          }
-          conn.onmessage = function(evt)
-          {
-            var res = (evt.data).split(/:(.+)?/);;
-            username=res[0];
-            message=res[1];
-            appendUserMessage(username, message);
-          }
-          conn.onerror = function(evt)
-          {
-            errorMessage("something bad happens...");
-            disconnect();
-          }
+      if (!window.WebSocket) {
+        loginFailed("WebSockets are not supported by your browser");
+        return;
       }
-      else
-        errorMessage("WebSockets are not supported by your browser");
+
+      // Resolve relative to the document, including deployments under a path.
+      var url = new URL('wschat', window.location.href);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      try {
+        conn = new WebSocket(url.href);
+      } catch (error) {
+        loginFailed("Could not open WebSocket: " + error.message);
+        return;
+      }
+      var socket = conn;
+      logoutRequested = false;
+      socket.onopen = function() {
+        if (conn !== socket) return;
+        loginPending = false;
+        userLoggedIn();
+      };
+      socket.onclose = function(evt) {
+        if (conn !== socket) return;
+        conn = null;
+        var requested = logoutRequested;
+        logoutRequested = false;
+        loginPending = true;
+        if (requested) {
+          // Log out once, only after the socket has closed.
+          $.ajax({
+            url: 'disconnect.txt',
+            success: function() {
+              loginPending = false;
+              userDisconnect();
+              infoMessage("You have been disconnected");
+            },
+            error: function(xhr) {
+              loginFailed("Logout request failed (HTTP " + xhr.status + ").");
+            }
+          });
+        } else {
+          // Preserve the actual error rather than overwriting it with logout.
+          loginFailed("WebSocket closed (code " + evt.code + ")" +
+                      (evt.reason ? ": " + evt.reason : "."));
+        }
+      };
+      socket.onmessage = function(evt) {
+        var res = evt.data.split(/:(.+)?/);
+        appendUserMessage(res[0], res[1]);
+      };
+      socket.onerror = function() {
+        // Browsers report the detailed handshake error in the network console;
+        // onclose follows and retains the WebSocket close code.
+        if (conn === socket && !logoutRequested)
+          errorMessage("WebSocket connection error (see browser console).");
+      };
     }
-    
-    function closeWS()
-    {
-      if (conn) conn.close();
-    }
-    
+
     function sendMsg()
     {
       message = $("#userMessageInput").val();
       username = $("#login-username").val();
-      if (!conn || !message)
+      if (!conn || conn.readyState !== WebSocket.OPEN || !message)
         return ;
       conn.send(username+":"+message);
       //appendUserMessage(username, message);
       $("#userMessageInput").val('');
     }    
 
-    $().ready(function() {
- 						document.getElementById('login-username').addEventListener('keypress', function(e) {
-
-							if(e.keyCode == 13) {
-								connect();
-							}
-						});
-
- 						document.getElementById('login-password').addEventListener('keypress', function(e) {
-
-							if(e.keyCode == 13) {
-								connect();
-							}
-						});
-		});
+    $(function() {
+      $("#loginform").on("submit", function(event) {
+        event.preventDefault();
+        connect();
+      });
+    });
     </script>
 
 
@@ -185,14 +206,14 @@
             <form id="loginform" class="form-inline" role="form"> <div id="statusMsg" style="display: inline !important; margin-right:25px;" role="alert"></div>     
               <div class="input-group">
                 <span class="input-group-addon"><i class="glyphicon glyphicon-user"></i></span>
-                <input id="login-username" type="text" class="form-control" name="username" value="" placeholder="username">                                        
+                <input id="login-username" type="text" class="form-control" name="username" autocomplete="username" value="" placeholder="username">
               </div>                  
               <div class="input-group" id="passwordArea">
                 <span class="input-group-addon"><i class="glyphicon glyphicon-lock"></i></span>
-                <input id="login-password" type="password" class="form-control" name="password" placeholder="password">
+                <input id="login-password" type="password" class="form-control" name="password" autocomplete="current-password" placeholder="password">
               </div>
               <div  style="margin-left: 5px; margin-right:10px;" class="form-group controls">
-                <button type="button" id="btn-login" class="btn btn-success" onclick="connect()" >Login </button>
+                <button type="submit" id="btn-login" class="btn btn-success" >Login </button>
                 <button type="button" id="btn-disconnect" class="btn btn-success" style="display:none;" onclick="disconnect()">Disconnect </button>
               </div>
             </form>     

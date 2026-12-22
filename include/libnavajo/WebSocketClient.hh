@@ -119,6 +119,7 @@ class WebSocketClient
 
 
   public:
+    /// Attach a client to its endpoint and start its I/O workers.
     WebSocketClient(WebSocket *ws, HttpRequest *req);
 
     ~WebSocketClient()
@@ -156,13 +157,12 @@ class WebSocketClient
 
     /**
     * Send Close Message Notification on the websocket
-    * @param message: the closure reason message
+    * @param reasonMsg Closure reason.
     */
     void sendCloseCtrlFrame(const std::string &reasonMsg = "");
 
     /**
     * Send Ping Message Notification on the websocket
-    * @param request: the http request object
     * @param message: the content
     * @param length: the message length
     */
@@ -187,10 +187,14 @@ class WebSocketClient
     */
     void sendPongCtrlFrame(const std::string &message);
 
+    /// Borrow the HTTP upgrade request for this connection.
     HttpRequest *getHttpRequest() { return request; };
 
+    /// Close the connection from its owner.
     void closeWS();
+    /// Initiate closure from the sending worker.
     void closeSend();
+    /// Initiate closure from the receiving worker.
     void closeRecv();
 };
 

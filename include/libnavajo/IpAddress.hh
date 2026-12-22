@@ -54,6 +54,7 @@
 #include <stdlib.h>
 
 
+/// Size of a binary IPv6 address in bytes.
 #define INET6_ADDRLEN 	16
 
 
@@ -69,21 +70,30 @@ class IpAddress
 
   typedef union
   {
+    /// IPv4 address in network byte order.
     in_addr_t v4;
+    /// IPv6 address bytes.
     in6_addr v6;
   } IP;
 
+  /// Storage selected by ipversion.
   IP ip;
+  /// Address family number, or zero when unset.
   u_int8_t ipversion;
 
+  /// Reset storage to an unspecified address.
   inline void init() { ipversion=0; memset(&ip, 0, sizeof ip); };
 
   IpAddress() { init(); };
+  /// Copy the address and its family.
   IpAddress(const IpAddress&) = default;
 
+  /// Construct from an IPv4 socket address.
   IpAddress(const in_addr_t &addrIPv4) { *this = addrIPv4; };
+  /// Construct from IPv6 address bytes.
   IpAddress(const in6_addr &addrIPv6) { *this = addrIPv6; };
 
+  /// Parse an IPv4 or IPv6 literal.
   IpAddress(const std::string& value)
   {
     init();
@@ -102,8 +112,10 @@ class IpAddress
     }
   }
 
+  /// Check whether the address has no family.
   inline bool isNull() const { return ipversion == 0; };
 
+  /// Assign an IPv4 address in network byte order.
   inline IpAddress& operator=(const in_addr_t &addrIPv4)
   {
     // Copy first: the argument may alias our own union.
@@ -114,6 +126,7 @@ class IpAddress
     return *this;
   };
 
+  /// Assign IPv6 address bytes.
   inline IpAddress& operator=(const in6_addr &addrIPv6)
   {
     const in6_addr value = addrIPv6;
@@ -122,6 +135,7 @@ class IpAddress
     return *this;
   };
 
+  /// Copy the family and address together.
   inline IpAddress& operator=(const IpAddress& i)
   {
     if (this != &i)
@@ -132,6 +146,7 @@ class IpAddress
     return *this;
   };
 
+  /// Compare family and address bytes.
   inline bool operator==(const IpAddress& A) const
   {
     if (ipversion != A.ipversion) return false;
@@ -142,6 +157,7 @@ class IpAddress
     return true;
   };
 
+  /// Order addresses for use as map keys.
   bool operator<(const IpAddress& A) const
   {
     if (ipversion != A.ipversion) return ipversion < A.ipversion;
@@ -155,8 +171,10 @@ class IpAddress
     return false;
   };
 
+  /// Check for an unset address.
   inline bool isUndef() const { return ipversion == 0; };
 
+  /// Format the numeric address for display.
   inline std::string str() const
   {
     char ipStr[INET6_ADDRSTRLEN];
@@ -177,8 +195,10 @@ class IpAddress
     return std::string(ipStr);
   };
 
+  /// Serialize reverse resolver access.
   static pthread_mutex_t resolvIP_mutex;
 
+  /// Write the resolved host name into a bounded buffer.
   inline bool snresolve( char *hname, const size_t maxlength) const
   {
     int   error = 0;
@@ -209,6 +229,7 @@ class IpAddress
   };
 
 
+  /// Resolve a host and return a caller-owned address on success.
   inline static IpAddress* fromHostname(const std::string& hostname, bool preferIpv4=true)
   {
     if (hostname.empty() || hostname.find('\0') != std::string::npos) return NULL;
@@ -237,6 +258,7 @@ class IpAddress
     return NULL;
   }
 
+  /// Parse a numeric address, returning a caller-owned result or null.
   inline static IpAddress* fromString(const std::string& value)
   {
     const IpAddress address(value);
@@ -253,13 +275,18 @@ class IpNetwork
 {
   public:
 
+    /// Network address.
     IpAddress addr;
+    /// Prefix length in bits.
     u_int8_t mask;
 
     IpNetwork() : addr(), mask(0) { };
+    /// Construct a single-host network.
     IpNetwork(const IpAddress &A) : addr(A), mask(A.ipversion == 4 ? 32 : A.ipversion == 6 ? 128 : 0) { };
+    /// Construct a network with the specified prefix length.
     IpNetwork(const IpAddress &a,const u_int8_t &m) : addr(a), mask(m) { };
 
+    /// Check address family and prefix length.
     inline bool isValid() const
     {
       return (addr.ipversion == 4 && mask <= 32) ||
@@ -284,6 +311,7 @@ class IpNetwork
     }
 
   public:
+    /// Order networks for use in associative containers.
     inline bool operator<(const IpNetwork& A) const
     {
       if (addr.ipversion != A.addr.ipversion)
@@ -317,6 +345,7 @@ class IpNetwork
       return mask < A.mask;
     };
 
+    /// Format the network as a CIDR string.
     inline std::string strCIDR() const
     {
       std::string netCIDR=addr.str()+"/";
@@ -328,7 +357,6 @@ class IpNetwork
     /**
       * Is this IP address belonging to this network?
       * @param ip is an ip address
-      * @param net is a vector of IpNetwork
       * @return true if it belongs to local network, false otherwise
       */    
 
@@ -352,6 +380,7 @@ class IpNetwork
       return bits == 0 || ((a[bytes] ^ b[bytes]) & (0xffu << (8u-bits))) == 0;
     };
 
+    /// Parse a CIDR string into a caller-owned network or return null.
     inline static IpNetwork* fromString(const std::string& value)
     {
       if (value.find('\0') != std::string::npos) return NULL;
@@ -396,6 +425,7 @@ class IpNetwork
       return new IpNetwork(address, static_cast<u_int8_t>(prefix));
     }
 
+    /// Construct from a network literal.
     IpNetwork(const std::string& value) : addr(), mask(0)
     {
       IpNetwork *net=fromString(value);

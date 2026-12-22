@@ -21,7 +21,8 @@
   /**
   * append - append a message
   * \param l - LogSeverity
-  * \param m - message
+  * @param message Log message.
+  * @param details Additional context.
   */
   void LogSyslog::append(const NvjLogSeverity& l, const std::string& message, const std::string& /*details*/)
   {

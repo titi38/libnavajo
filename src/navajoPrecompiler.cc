@@ -20,6 +20,7 @@
 #include <string>
 #include <algorithm>
 
+/// Emit a byte buffer as C++ source.
 void dump_buffer(FILE *f, unsigned n, const unsigned char* buf)
 {
   int cptLine = 0;
@@ -37,6 +38,7 @@ void dump_buffer(FILE *f, unsigned n, const unsigned char* buf)
   }
 }
 
+/// Replace the first matching substring.
 char * str_replace_first(char * buffer, const char * s, const char * by)
 {
   char * p = strstr(buffer, s), * ret = NULL;
@@ -61,17 +63,23 @@ char * str_replace_first(char * buffer, const char * s, const char * by)
 
 typedef struct
 {
+  /// Resource path served by the repository.
   std::string* URL;
+  /// C++ identifier for the embedded data.
   std::string* varName;
+  /// Embedded resource length in bytes.
   size_t length;
 }  ConversionEntry;
 
+/// Resources discovered during the directory walk.
 std::vector< std::string > filenamesVec;
+/// Directory names omitted during traversal.
 std::vector<std::string> listExcludeDir;
 
 
 /**********************************************************************/
 
+/// Collect resource paths recursively.
 bool loadFilename_dir (const std::string& path, const std::string& subpath="")
 {
     struct dirent *entry;
@@ -114,6 +122,7 @@ bool loadFilename_dir (const std::string& path, const std::string& subpath="")
 
 /**********************************************************************/
 
+/// Generate the repository from the selected directory.
 void parseDirectory( const std::string& dirPath )
 {
   char resolved_path[4096];

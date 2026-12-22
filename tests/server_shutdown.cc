@@ -106,7 +106,26 @@ int main(int argc, char **argv) {
                    "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
     char b[512]={};
-    assert(recv(fd,b,sizeof(b)-1,0)>0 && strstr(b,"101 "));
+    struct timeval deadline = {3, 0};
+    assert(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &deadline, sizeof(deadline)) == 0);
+    std::string response;
+    while (response.find("\r\n\r\n") == std::string::npos) {
+      const ssize_t n = recv(fd, b, sizeof(b), 0);
+      assert(n > 0);
+      response.append(b, n);
+    }
+    assert(response.find("HTTP/1.1 101 ") == 0);
+    // Wait longer than the default 750 ms, then send a masked Ping.
+    // Split the header to exercise the millisecond conversion as well.
+    std::this_thread::sleep_for(milliseconds(1100));
+    sendRequest(fd, std::string(1, char(0x89)));
+    std::this_thread::sleep_for(milliseconds(40));
+    const unsigned char ping[] = {0x81, 1, 2, 3, 4, 'x' ^ 1};
+    sendRequest(fd, std::string(reinterpret_cast<const char*>(ping), sizeof(ping)));
+    unsigned char pong[3];
+    assert(recv(fd, pong, sizeof(pong), MSG_WAITALL) == 3);
+    assert(pong[0] == 0x8a && pong[1] == 1 && pong[2] == 'x');
+    // Stopping the service must also wake an idle WebSocket reader.
     s.stopService();
     close(fd);
   }

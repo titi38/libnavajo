@@ -23,14 +23,14 @@ h1, h2, h3 { margin-top: 2.8rem; margin-bottom: 1.4rem; }
 <section>
   <h1>Upload Example</h1>
 
-  <div id="dropzone"><form action="/uploader" class="dropzone needsclick dz-clickable" id="demo-upload">
+  <div id="dropzone"><form method="post" enctype="multipart/form-data" action="/uploader" class="dropzone needsclick dz-clickable" id="demo-upload">
 
   <div class="dz-message needsclick">
     Drop files here or click to upload.<br>
-    <span class="note needsclick">(This is just a demo dropzone. Selected files are <strong>not</strong> actually uploaded.)</span>
+    <span class="note needsclick">Files are saved on this server and listed below.</span>
   </div>
   <div class="fallback">
-    <input name="file" type="file" multiple />
+    <input name="file" type="file" /><button type="submit">Upload</button>
   </div>
 </form></div>
 
@@ -41,6 +41,13 @@ h1, h2, h3 { margin-top: 2.8rem; margin-bottom: 1.4rem; }
 
 <script>
 
+Dropzone.options.demoUpload = {
+  maxFilesize: 63, // Leave space for the multipart envelope under the 64 MiB request limit.
+  init: function() {
+    this.on("queuecomplete", loadUploadedFiles);
+  }
+};
+
 function loadUploadedFiles()
 {
   var request = $.ajax( { url:  "getListUploadedFiles.txt", dataType: 'json'})
@@ -50,7 +57,8 @@ function loadUploadedFiles()
       $("#files_list").empty();
       $.each(data.data, function(i, item)
       {
-        $("#files_list").append("<a href=\"" + item +"\">" + item + "</a><BR/>");
+        var href = item.split("/").map(encodeURIComponent).join("/");
+        $("#files_list").append($("<a>").attr("href", href).text(item), $("<br>"));
       });
     }).fail(function(msg) {
       alert(JSON.stringify(msg));

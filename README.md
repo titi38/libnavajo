@@ -1,6 +1,8 @@
 # libnavajo : Web Interfaces and REST APIs for C++ Projects #
 
-**Current version:** see [VERSION](VERSION). Applications built against
+**2.3.0-alpha.1** · [Experimental HTTP/3 on localhost](HTTP3-ALPHA.md) · [HTTP/2 guide](HTTP2-ALPHA.md)
+
+See [VERSION](VERSION) for the numeric library version. Applications built against
 libnavajo 1.x must be rebuilt against the new headers and library. The default
 HTTP request body limit is 64 MiB and the default WebSocket message limit is
 16 MiB. Both limits are configurable through the public API.
@@ -47,7 +49,7 @@ Web interfaces are multi-user, and they have reliable and mature authentication 
 
 It was with this in mind that I developed the libnavajo project. The idea was to offer C/C++ developers, the real ones ;-), a complete framework that includes a fast and efficient web server, with its web repositories, dynamically generated pages, and all the mechanisms to handle sessions, cookies, parameter passing (post and get), content compression, various mime types, keep-alive, SSL encryption (https), X509 authentication, etc… and the ability to generate dynamic content directly by accessing the application objects without any additional layer. Of course, nothing prevents the use of additional middleware (CORBA, web services, or others…).
 
-Since then, we have been using this framework regularly in our developments. It has been enriched and debugged over time. The current version is stable and mature. It has few dependencies and is relatively portable. It is distributed via GitHub under the LGPLv3 license.
+Since then, we have been using this framework regularly in our developments. It has been enriched and debugged over time. This development branch includes experimental transports. It has few dependencies and is relatively portable. It is distributed via GitHub under the LGPLv3 license.
 
 #### **1.2 Compilation and Installation**
 
@@ -1066,16 +1068,17 @@ The server accepts WebSocket connections, manages sessions, and broadcasts chat 
 
 ### **8.1 Apache Configuration for WebSocket**  To deploy a libnavajo WebSocket application behind an Apache proxy:
 
-# Enable necessary Apache modules`  
+Enable the necessary Apache modules:
 
 ```bash
-$ sudo a2enmod proxy`  
-$ sudo a2enmod proxy_http`  
-$ sudo a2enmod proxy_wstunnel`
+$ sudo a2enmod proxy
+$ sudo a2enmod proxy_http
+$ sudo a2enmod proxy_wstunnel
 ```
 
 In the Apache configuration:
-```plaintext
+
+```text
 ProxyPass "/chat/wschat" "ws://localhost:8080/wschat"
 ProxyPass /chat http://localhost:8080/
 ProxyPassReverse /chat http://localhost:8080/
@@ -1087,7 +1090,7 @@ Ensure the order of directives to avoid conflicts between WebSocket and HTTP con
 
 Edit the Nginx configuration file (usually located at `/etc/nginx/sites-available/default` or `/etc/nginx/nginx.conf`) to include the following configuration:
 
-```plaintext
+```text
 # Nginx configuration for WebSocket and HTTP traffic  
 server {  
     listen 80;  

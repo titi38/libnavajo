@@ -106,7 +106,10 @@ class MyWebSocket : public WebSocket
   {
     printf ("New Websocket (host '%s' - socketId=%d)\n", request->getPeerIpAddress().str().c_str(), request->getClientSockData()->socketId); fflush(NULL);
     if ( ! isValidSession(request) )
+    {
+      NVJ_LOG->append(NVJ_WARNING, "WebSocket chat: session missing, invalid or already connected");
       return false;
+    }
     setSessionIsConnected(request, true);
     return true;
   }
@@ -158,9 +161,9 @@ int main()
 
   //uncomment to active X509 auth
   //webServer->setAuthPeerSSL(true, "cachain.pem");
-  //webServer->addAuthPeerDN("/C=FR/O=CNRS/OU=UMR5821/CN=Thierry Descombes/emailAddress=thierry.descombes@lpsc.in2p3.fr");
+  //webServer->addAuthPeerDN("/C=FR/O=CNRS/OU=.../CN=...");
 
-  //webServer->addHostsAllowed(IpNetwork("134.158.40.0/21"));
+  //webServer->addHostsAllowed(IpNetwork("192.168.0.0/24"));
 
   //uncomment to active login/passwd auth
   //webServer->addLoginPass("login","password");

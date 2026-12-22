@@ -26,7 +26,8 @@ string(STRIP "${LIBNAVAJO_PACKAGE_RELEASE}" LIBNAVAJO_PACKAGE_RELEASE)
 if(NOT LIBNAVAJO_PACKAGE_RELEASE MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "PACKAGE_RELEASE must contain a positive integer")
 endif()
-message(STATUS "libNavajo ${LIBNAVAJO_VERSION} (ABI ${LIBNAVAJO_MVERSION}, package release ${LIBNAVAJO_PACKAGE_RELEASE})")
+set(LIBNAVAJO_DISPLAY_VERSION "${LIBNAVAJO_VERSION}-alpha.1")
+message(STATUS "libNavajo ${LIBNAVAJO_DISPLAY_VERSION} (ABI ${LIBNAVAJO_MVERSION}, package release ${LIBNAVAJO_PACKAGE_RELEASE})")
 
 # Generate metadata outside the source templates (also for in-source builds).
 configure_file(Doxyfile.in "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile" @ONLY)
@@ -38,14 +39,14 @@ set(LIBNAVAJO_BUILD_DATE `/bin/date +%s`)
 
 ###############            Minimal flags           #####################
 IF(${UNIX})
-  set (CMAKE_CXX_FLAGS " -Wall -O3 -g -DLINUX -Wextra -Wno-unused -fexceptions -fPIC -D_REENTRANT -DLIBNAVAJO_SOFTWARE_VERSION=\"\\\"${LIBNAVAJO_VERSION}\\\"\" -DDEBUG_TRACES")
+  set (CMAKE_CXX_FLAGS " -Wall -O3 -g -DLINUX -Wextra -Wno-unused -fexceptions -fPIC -D_REENTRANT -DLIBNAVAJO_SOFTWARE_VERSION=\"\\\"${LIBNAVAJO_DISPLAY_VERSION}\\\"\" -DDEBUG_TRACES")
   if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 4.8 AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 4.9)
     add_definitions(-std=c++11)
   endif()
 ENDIF(${UNIX})
 
 IF(${APPLE})
-  set (CMAKE_CXX_FLAGS " -Wall -fPIC -fno-common -O3 -D__darwin__ -D__x86__ -fPIC -fno-common -D_REENTRANT -DLIBNAVAJO_SOFTWARE_VERSION=\"\\\"${LIBNAVAJO_VERSION}\\\"\" ")
+  set (CMAKE_CXX_FLAGS " -Wall -fPIC -fno-common -O3 -D__darwin__ -D__x86__ -fPIC -fno-common -D_REENTRANT -DLIBNAVAJO_SOFTWARE_VERSION=\"\\\"${LIBNAVAJO_DISPLAY_VERSION}\\\"\" ")
 ENDIF(${APPLE})
 
 if(NOT DEFINED CMAKE_MACOSX_RPATH)
@@ -56,7 +57,21 @@ endif()
 set(CMAKE_BUILD_TYPE Debug)
 
 ###############          openssl include/lib dir        #####################
-find_package(OpenSSL REQUIRED) 
+find_package(OpenSSL REQUIRED)
+option(LIBNAVAJO_HTTP2 "Build experimental HTTP/2 support (requires nghttp2)" OFF)
+if(LIBNAVAJO_HTTP2)
+  if(OPENSSL_VERSION VERSION_LESS "1.1.1")
+    message(FATAL_ERROR "HTTP/2 support requires OpenSSL 1.1.1 or later")
+  endif()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(NGHTTP2 REQUIRED IMPORTED_TARGET libnghttp2>=1.41.0)
+endif()
+option(LIBNAVAJO_HTTP3 "Experimental localhost HTTP/3 (OpenSSL QUIC + nghttp3)" OFF)
+if(LIBNAVAJO_HTTP3)
+  find_package(OpenSSL 3.5 REQUIRED)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(NGHTTP3 REQUIRED IMPORTED_TARGET libnghttp3>=1.8.0)
+endif()
 include_directories (${OPENSSL_INCLUDE_DIR})
 
 ###############          zlib include/lib dir        #####################
@@ -88,6 +103,8 @@ file(GLOB sources_lib
   ${PROJECT_SOURCE_DIR}/src/LogSyslog.cc
   ${PROJECT_SOURCE_DIR}/src/LogStdOutput.cc
   ${PROJECT_SOURCE_DIR}/src/WebServer.cc
+  ${PROJECT_SOURCE_DIR}/src/Http2.cc
+  ${PROJECT_SOURCE_DIR}/src/Http3.cc
   ${PROJECT_SOURCE_DIR}/src/WebSocketClient.cc
   ${PROJECT_SOURCE_DIR}/src/MPFDParser/Parser.cc
   ${PROJECT_SOURCE_DIR}/src/MPFDParser/Field.cc
@@ -119,6 +136,19 @@ include_directories (${PROJECT_SOURCE_DIR}/include)
 
 target_link_libraries(navajo ${OPENSSL_LIBRARIES})
 target_link_libraries(navajo ${ZLIB_LIBRARIES})
+if(LIBNAVAJO_HTTP2)
+  foreach(target navajo navajoStatic)
+    target_compile_definitions(${target} PRIVATE LIBNAVAJO_HAVE_HTTP2=1)
+    target_link_libraries(${target} PkgConfig::NGHTTP2)
+  endforeach()
+endif()
+
+if(LIBNAVAJO_HTTP3)
+  foreach(target navajo navajoStatic)
+    target_compile_definitions(${target} PRIVATE LIBNAVAJO_HAVE_HTTP3=1)
+    target_link_libraries(${target} PkgConfig::NGHTTP3)
+  endforeach()
+endif()
 
 ############### install the library ###################
 #install(TARGETS navajo DESTINATION lib)

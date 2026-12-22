@@ -29,11 +29,13 @@ class DynamicPage
     DynamicPage() {};
     virtual ~DynamicPage() {};
 
+    /// Build a response for the current request.
     virtual bool getPage(HttpRequest* request, HttpResponse *response) = 0;
     
 
     /**********************************************************************/
      
+    /// Parse a typed value or throw std::bad_cast.
     template<class T> static inline T getValue (const std::string &s)
     { 
       if (!s.length())
@@ -50,11 +52,13 @@ class DynamicPage
 
     /**********************************************************************/
 
+    /// Test whether a character is non-printable.
     static inline bool isNotPrintable (char c)
     {
       return !std::isprint( static_cast<unsigned char>( c ) );
     }
 
+    /// Remove non-printable characters.
     static inline void stripUnprintableChar(std::string &str)
     {
       str.erase(std::remove_if(str.begin(),str.end(), isNotPrintable), str.end());
@@ -62,6 +66,7 @@ class DynamicPage
     
     /**********************************************************************/
 
+    /// Produce an empty response.
     inline bool noContent( HttpResponse *response )
     {
       response->setContent (NULL, 0);
@@ -70,6 +75,7 @@ class DynamicPage
 
     /**********************************************************************/
     
+    /// Copy a string into the response body.
     inline bool fromString( const std::string& resultat, HttpResponse *response )
     {
       size_t webpageLen = resultat.size();
