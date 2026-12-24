@@ -1,71 +1,57 @@
-# libNavajo · Embedded HTTP server for C++
+# libNavajo · Web interfaces and REST APIs for C++
 
-![libNavajo HTTP/3 over QUIC on localhost](img/http3.svg)
+![libNavajo — HTTP/1.1, HTTP/2, HTTP/3, WebSocket, JWT and precompiled HTML](img/libnavajo.svg)
 
-**New in 2.3.0-alpha.1 · Serve the same C++ endpoint over HTTP/1.1, HTTP/2 and HTTP/3.**
+**Ship a web interface inside your C++ executable.** Compile HTML, CSS,
+JavaScript and images into your application, expose live data through REST
+endpoints and push updates to the browser over WebSocket. Your handlers
+can read application state directly, without a separate web server.
 
-Try [example 7](https://github.com/titi38/libnavajo/tree/master/examples/7_http3).
-One `DynamicRepository` serves HTTPS on TCP and QUIC on UDP, both on port 8443.
-Switch protocols between requests and watch the same counter advance.
-The HTTP/3 preview runs on **127.0.0.1 only**.
+[Build the seven examples](EXAMPLES-BUILD.md) · [HTTP/2 guide](HTTP2-ALPHA.md) · [HTTP/3 guide](HTTP3-ALPHA.md) · [LGPL v3](https://github.com/titi38/libnavajo/blob/master/LICENSE)
 
-[HTTP/3 guide](HTTP3-ALPHA.md) · [HTTP/2 guide](HTTP2-ALPHA.md) · [Build the examples](EXAMPLES-BUILD.md) · [LGPL v3](https://github.com/titi38/libnavajo/blob/master/LICENSE)
+## What can you build?
 
-## Try HTTP/3
+| Feature | How it works in 2.3.0-alpha.1 | Try it |
+| --- | --- | --- |
+| Precompiled HTML | Bundle a complete frontend with `navajoPrecompiler` and serve it from the executable. | [Embedded assets](https://github.com/titi38/libnavajo/tree/master/examples/1_basic) |
+| HTTP/1.1 | Combine static files, dynamic pages and JSON APIs over HTTP or HTTPS. Enabled by default. | [Multipart uploads](https://github.com/titi38/libnavajo/tree/master/examples/5_multipart) |
+| WebSocket | Send events in both directions over WS or WSS using an HTTP/1.1 upgrade. | [Multi-user chat](https://github.com/titi38/libnavajo/tree/master/examples/4_wsChat) |
+| JWT authorization | Use Bearer callbacks to verify a signature, check expiry and enforce permissions per route. | [Two roles over HTTPS](https://github.com/titi38/libnavajo/tree/master/examples/6_authorization) |
+| HTTP/2 | Multiplex requests over a TLS connection with nghttp2. Experimental and opt-in. | [Enable HTTP/2](HTTP2-ALPHA.md) |
+| HTTP/3 | Serve the same routes over QUIC with OpenSSL and nghttp3. Experimental and limited to IPv4 loopback. | [Compare all three protocols](HTTP3-ALPHA.md) |
 
-From the repository root, with CMake 3.13+, a C++11 compiler, Make, pkg-config,
-zlib, OpenSSL 3.5+ with QUIC server support, nghttp3 1.8+ and nghttp2 1.41+:
+## From a directory to an embedded interface
 
-```sh
-cmake -S . -B build-23 -DLIBNAVAJO_HTTP3=ON -DLIBNAVAJO_HTTP2=ON
-cmake --build build-23 --parallel
-cd examples/7_http3
-make
-./example 8443 --advertise
+[Example 1](https://github.com/titi38/libnavajo/tree/master/examples/1_basic)
+combines a frontend stored in the executable with a page generated at runtime.
+Its Makefile turns the asset directory into a C++ source file and links it
+with the application. The server registers both repositories before startup:
+
+```cpp
+// The generated repository serves index.html and its assets.
+PrecompiledRepository frontend("");
+server.addRepository(&frontend);
+
+// page is an application-defined DynamicPage instance.
+DynamicRepository routes;
+routes.add("/dynpage.html", &page);
+server.addRepository(&routes);
 ```
 
-Open a second terminal in `examples/7_http3`. Use a curl build with both
-`HTTP3` and `HTTP2` in the output of `curl -V`.
+Keep the page and repositories alive until the server stops. You can also
+serve editable files from disk with `LocalRepository`. The library handles
+cookies, sessions, gzip, multipart uploads and logging.
 
-```sh
-for protocol in --http1.1 --http2 --http3-only
-do
-  curl -q --noproxy '*' "$protocol" --cacert .tls/cert.pem -fsS \
-    -w '  HTTP/%{http_version} %{http_code}\n' https://127.0.0.1:8443/api/info
-done
-```
+## Transport options
 
-With a fresh server and no other requests, the result looks like this:
+HTTP/1.1 works with the default build. For HTTP/2, configure with
+`-DLIBNAVAJO_HTTP2=ON` and call `setHttp2Enabled(true)` with TLS configured.
+For the local HTTP/3 demo, use `-DLIBNAVAJO_HTTP3=ON` and
+`setHttp3LoopbackEnabled()`. This binds both TCP and UDP to `127.0.0.1`.
 
-```text
-{"http3":true,"http2":true,"request":1}  HTTP/1.1 200
-{"http3":true,"http2":true,"request":2}  HTTP/2 200
-{"http3":true,"http2":true,"request":3}  HTTP/3 200
-```
-
-The suffix shows the negotiated protocol. The JSON flags describe the build.
-`--http3-only` prevents a silent fallback to TCP. The browser demo at
-`https://127.0.0.1:8443/` can also show the protocol used by each fetch.
-Browsers may stay on HTTP/2 with a self-signed certificate.
-
-## Choose a transport
-
-| Transport | Build option | Application setup | Scope |
-| --- | --- | --- | --- |
-| HTTP/1.1 | Default | HTTP or HTTPS | Includes WebSocket upgrades and Bearer authentication |
-| HTTP/2 | `LIBNAVAJO_HTTP2=ON` | `setHttp2Enabled(true)` with TLS | Experimental, ALPN and multiplexed streams |
-| HTTP/3 | `LIBNAVAJO_HTTP3=ON` | `setHttp3LoopbackEnabled()` with TLS | Experimental, binds both TCP and UDP to IPv4 loopback |
-
-Register your pages once and choose the transport before `startService()`.
-Use HTTP/1.1 for Bearer or client-certificate authentication. Review the
-protocol guides for stream, buffering and authentication limits.
-
-## Embed a web interface
-
-libNavajo runs inside your C++ process. A dynamic page can read application
-state directly and return HTML, JSON or binary data. Serve static files from
-disk, embed assets with `navajoPrecompiler`, or combine both with API routes.
-The library also handles cookies, sessions, gzip, multipart uploads and logging.
+Select the transport before `startService()`. Use HTTP/1.1 for Bearer or
+client-certificate authentication in this version. The protocol guides
+describe the additional stream and buffering limits.
 
 The default request body limit is 64 MiB and the default WebSocket message
 limit is 16 MiB. Both are configurable. The optional transports have additional
@@ -290,7 +276,18 @@ The browser will then request a certificate when trying to access the page. Acce
 
 ###  **2.3.4 Other Authentication Methods**
 
-The framework also allows enabling HTTP authentication:
+**Bearer tokens and JWTs.** Register `setAuthBearerDecodeCallbacks()` before
+starting the HTTPS server. The application supplies the verifier, expiry
+extractor and optional scope check. The library runs them for each Bearer
+request, including requests on a reused connection.
+
+[Example 6](https://github.com/titi38/libnavajo/tree/master/examples/6_authorization)
+uses OpenSSL and JsonCpp to verify RS256 tokens issued by a local Python client.
+A reader can access `/api/profile` (200) but lacks the scope for `/api/admin`
+(403). Missing or expired credentials return 401. The example implements a
+restricted token format for demonstration.
+
+**Basic authentication.** Configure credentials in one of two ways:
 
 Either by specifying login/password pairs using the function, repeated as many times as there are accounts to authorize:  
 ```C++
@@ -391,7 +388,10 @@ Accessing `http://myServer:8080/docs/` will refer to the file `../../docs/html/i
 
 ### ***3.2 Precompiled Repositories***
 
-The `PrecompiledRepository` class allows you to include your repositories directly in the application code, producing only a single binary. This has multiple advantages: you can create compact applications that are easy to deploy while ensuring the integrity of your interface (there’s little risk of it being modified if you do not provide the source code, especially since your web files can also be compressed).
+With `PrecompiledRepository`, the application ships its frontend in the
+executable. Deploy the binary with its runtime dependencies and the interface
+travels with it. Rebuild the executable when assets change, or serve frequently
+edited files from a separate `LocalRepository`.
 
 The `navajoPrecompiler` tool, which is part of the framework, generates an implementation of the `PrecompiledRepository` class containing your precompiled repository. It takes the root directory (relative or absolute) as an argument and generates an implementation of the `PrecompiledRepository` class, which you must compile with your application.
 

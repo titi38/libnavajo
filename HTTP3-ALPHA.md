@@ -1,5 +1,7 @@
 # libNavajo 2.3.0-alpha.1 · HTTP/3 on localhost
 
+![HTTP/3 over QUIC](img/http3.svg)
+
 This is a development build. VERSION is numeric (2.3.0), while the server banner and Doxygen identify the alpha. Do not publish the numeric Debian or RPM packages as stable releases.
 
 ## See the same route over three protocols
@@ -8,7 +10,41 @@ This is a development build. VERSION is numeric (2.3.0), while the server banner
 serves a page, a JSON request counter and a binary echo endpoint.
 The same C++ handlers process requests on TCP and UDP. The demo can advertise
 HTTP/3 on its index page with `./example 8443 --advertise`.
-Use the [quick start](README.md) to compare the negotiated protocols.
+
+From the repository root, with CMake 3.13+, a C++11 compiler, Make, pkg-config,
+zlib, OpenSSL 3.5+ with QUIC server support, nghttp3 1.8+ and nghttp2 1.41+:
+
+```sh
+cmake -S . -B build-23 -DLIBNAVAJO_HTTP3=ON -DLIBNAVAJO_HTTP2=ON
+cmake --build build-23 --parallel
+cd examples/7_http3
+make
+./example 8443 --advertise
+```
+
+Open a second terminal in `examples/7_http3`. Use a curl build with both
+`HTTP3` and `HTTP2` in the output of `curl -V`.
+
+```sh
+for protocol in --http1.1 --http2 --http3-only
+do
+  curl -q --noproxy '*' "$protocol" --cacert .tls/cert.pem -fsS \
+    -w '  HTTP/%{http_version} %{http_code}\n' https://127.0.0.1:8443/api/info
+done
+```
+
+With a fresh server and no other requests, the result looks like this:
+
+```text
+{"http3":true,"http2":true,"request":1}  HTTP/1.1 200
+{"http3":true,"http2":true,"request":2}  HTTP/2 200
+{"http3":true,"http2":true,"request":3}  HTTP/3 200
+```
+
+The suffix shows the negotiated protocol. The JSON flags describe the build.
+`--http3-only` prevents a silent fallback to TCP. The browser demo at
+`https://127.0.0.1:8443/` can also show the protocol used by each fetch.
+Browsers may stay on HTTP/2 with a self-signed certificate.
 
 ## Build and test
 
