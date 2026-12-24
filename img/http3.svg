@@ -1,0 +1,31 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1120" height="264" viewBox="0 0 1120 264" role="img" aria-labelledby="title desc">
+  <title id="title">libNavajo · HTTP/3 over QUIC</title>
+  <desc id="desc">Three streams share a QUIC connection. Try the C++ loopback demo in example 7.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.5">
+      <stop stop-color="#081629"/><stop offset="1" stop-color="#103854"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#68d9e8" opacity=".23"/>
+    </pattern>
+    <path id="lane" d="M578 62 H695 C758 62 756 132 826 132 H1120"/>
+  </defs>
+  <rect width="1120" height="264" rx="18" fill="url(#bg)"/>
+  <rect x="548" width="572" height="264" rx="18" fill="url(#grid)"/>
+  <g font-family="DejaVu Sans, sans-serif">
+    <text x="46" y="58" font-size="24" font-weight="bold" fill="#fff">lib<tspan fill="#52e3cd">Navajo</tspan></text>
+    <text x="43" y="148" font-size="80" font-weight="bold" fill="#ffffff">HTTP/3</text>
+    <text x="47" y="206" font-size="26" fill="#b9dbe9">QUIC in your C++ application</text>
+  </g>
+  <g fill="none" stroke-width="3">
+    <use xlink:href="#lane" stroke="#52e3cd" transform="translate(0 -14)"/>
+    <path d="M578 132 H1120" stroke="#82baff"/>
+    <use xlink:href="#lane" stroke="#ffb766" transform="translate(0 278) scale(1 -1)"/>
+  </g>
+  <g stroke-width="10" stroke-linecap="round">
+    <path d="M606 48h23m20 0h26M840 118h46m68 0h28m56 0h31" stroke="#52e3cd"/>
+    <path d="M600 132h47m56 0h27m82 0h20m73 0h35m63 0h22" stroke="#82baff"/>
+    <path d="M623 216h16m19 0h29M853 146h28m86 0h54m51 0h22" stroke="#ffb766"/>
+  </g>
+  <text x="844" y="213" fill="#c6e7ef" font-size="16" font-family="DejaVu Sans Mono,monospace">UDP · 127.0.0.1:8443</text>
+</svg>

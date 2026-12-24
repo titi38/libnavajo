@@ -24,6 +24,7 @@
 #include "libnavajo/LocalRepository.hh"
 
 // max file size fixed to 100MB
+/// Largest local file accepted by the repository in bytes.
 #define LOCAL_REPOSITORY_MAX_FILE_SIZE (100 * 1024 * 1024)
 
 /**********************************************************************/

@@ -31,6 +31,7 @@
 
 //****************************************************************************
 
+/** @brief HTTP methods recognized by the application dispatcher. */
 typedef enum {
   UNKNOWN_METHOD = 0,
   GET_METHOD = 1,
@@ -42,20 +43,30 @@ typedef enum {
   OPTIONS_METHOD = 7
 } HttpRequestMethod;
 
+/** @brief Compression selected for the current client request. */
 typedef enum { GZIP, ZLIB, NONE } CompressionMode;
+/** @brief Connection metadata and transport handles. */
 typedef struct
 {
+  /// Transport descriptor, or minus one for HTTP/3.
   int socketId;
+  /// Remote address metadata.
   IpAddress ip;
+  /// Selected response encoding.
   CompressionMode compression;
+  /// TLS handle when exposed by the transport.
   SSL *ssl;
+  /// Buffered TLS I/O handle when available.
   BIO *bio;
+  /// Optional distinguished name of the client certificate.
   std::string *peerDN;
 //  pthread_mutex_t client_mutex;
 } ClientSockData;
 
+/** @brief Request header name/value map. */
 typedef std::map <std::string, std::string> HttpRequestHeadersMap;
 
+/** @brief Request metadata, payload, parameters, cookies and session access. */
 class HttpRequest
 {
   typedef std::map <std::string, std::string> HttpRequestParametersMap;
@@ -255,6 +266,20 @@ class HttpRequest
           value=it->second;
           return true;
         }
+        // HTTP field names are ASCII case-insensitive; HTTP/2 uses lowercase.
+        for (const auto& entry : extraHeaders)
+        {
+          if (entry.first.size() != name.size()) continue;
+          bool equal = true;
+          for (size_t i = 0; i < name.size(); ++i)
+          {
+            unsigned char a = entry.first[i], b = name[i];
+            if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+            if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+            if (a != b) { equal = false; break; }
+          }
+          if (equal) { value = entry.second; return true; }
+        }
       }
       return false;
     }
@@ -426,7 +451,14 @@ class HttpRequest
     * @param type:  the Http Request Type ( GET/POST/...)
     * @param url:  the requested url
     * @param params:  raw http parameters string
-    * @cookies params: raw http cookies string
+    * @param cookies Raw Cookie header.
+    * @param hMap Additional HTTP headers.
+    * @param origin Request origin if provided.
+    * @param username Authenticated user name.
+    * @param client Transport metadata.
+    * @param mimeType Request content type.
+    * @param payload Optional binary body.
+    * @param parser Optional multipart parser.
     */         
     HttpRequest(const HttpRequestMethod type, const char *url, const char *params, const char *cookies,
                 HttpRequestHeadersMap& hMap, const char *origin, const std::string &username, ClientSockData *client,
@@ -477,6 +509,7 @@ class HttpRequest
     */
     inline bool hasPayload() const { return payload != NULL; };
 
+    /// Access the binary request body during dispatch.
     inline std::vector<uint8_t>& getPayload()
     {
       static std::vector<uint8_t> emptyPayload;
@@ -492,12 +525,13 @@ class HttpRequest
 
     /**********************************************************************/
     /**
-    * set new url
-    * @param name: the attribute name
+    * Set the request URL.
+    * @param newUrl Replacement resource URL.
     * */
     inline void setUrl(const char *newUrl) { url=newUrl; };
 
     // GLSR: torna pública a configuração de parâmetros permitindo realizar forwardTo com novos parâmetros
+    /// Decode request parameters from their encoded representation.
     inline void setParams( const char*params ) {
       if (params != NULL && strlen(params)) {
         decodParams(params);
@@ -514,7 +548,7 @@ class HttpRequest
     /**********************************************************************/
     /**
     * set new Request Type
-    * @param name: the HttpRequestMethod
+    * @param newMethod Replacement HTTP method.
     * */
     inline void setRequestType(HttpRequestMethod newMethod) { httpMethod=newMethod; };
 

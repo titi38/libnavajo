@@ -36,6 +36,7 @@
 
 
 class WebSocket;
+/** @brief Multi-threaded HTTP/HTTPS server with repositories and WebSocket endpoints. */
 class WebServer
 {
     pthread_t threadWebServer;
@@ -59,13 +60,18 @@ class WebServer
     bool isUserAllowed(const std::string &logpassb64, std::string &username);
     bool isTokenAllowed(const std::string &tokb64,
                         const std::string &resourceUrl,
-                        std::string &respHeader);
+                        std::string &respHeader, bool &forbidden);
     bool isAuthorizedDN(const std::string str);
 
     size_t recvLine(int client, char *bufLine, size_t);
     size_t recvBytes(int client, char *buffer, size_t requestedLength);
     void clearRecvBuffer(int client);
-    bool accept_request(ClientSockData* client, bool authSSL);
+    // An isolated request/response exchange is used by the experimental H2 adapter.
+    struct HttpExchange;
+    bool accept_request(ClientSockData* client, bool authSSL, HttpExchange* exchange = nullptr);
+    bool acceptHttp2(ClientSockData* client);
+    void configureHttp2();
+    void runHttp3Loopback() noexcept;
     void fatalError(const char *);
     static std::string getHttpHeader(const char *messageType, const size_t len=0, const bool keepAlive=true, const char *authBearerAdditionalHeaders=NULL, const bool zipped=false, HttpResponse* response=NULL);
     static const char* get_mime_type(const char *name);
@@ -86,9 +92,10 @@ class WebServer
     };
     void poolThreadProcessing();
 
-    bool httpdAuth;
+    bool http2Enabled; // occupies the old, unused httpdAuth field
     
     std::atomic<bool> exiting;
+    bool http3Loopback = false;
     struct Run;
     Run *run; // replaces the old size_t counter on supported LP64 targets
     void finish(bool requestStop);
@@ -148,6 +155,22 @@ class WebServer
   public:
     WebServer();
 
+    /** Experimental HTTP/2 over TLS, off by default. Configure before startService().
+     * Enabling without a build-time nghttp2 dependency throws std::logic_error.
+     * Bearer-auth and client-certificate configurations continue to use HTTP/1.1.
+     */
+    void setHttp2Enabled(bool enabled = true);
+    /** @return Requested HTTP/2 setting; not a guarantee of negotiated ALPN. */
+    bool isHttp2Enabled() const { return http2Enabled; }
+    /** @return True if this library was compiled with the nghttp2 frontend. */
+    static bool isHttp2Supported();
+    /** @brief Experimental QUIC mode. Restricts BOTH UDP and TCP to 127.0.0.1.
+     * Configure before startService(). Requires TLS and a nonzero port.
+     */
+    void setHttp3LoopbackEnabled(bool enabled = true);
+    /// Return whether this build contains the QUIC frontend.
+    static bool isHttp3Supported();
+
     /**
     * Maximum incoming HTTP request body in bytes, including multipart uploads.
     * Default: 64 MiB (unless overridden at library build time).
@@ -155,6 +178,7 @@ class WebServer
     * Throws std::invalid_argument if the limit cannot accommodate a trailing NUL.
     */
     void setMaxRequestBodySize(size_t bytes);
+    /// Return the configured request body limit in bytes.
     size_t getMaxRequestBodySize() const;
     
     /**
@@ -196,6 +220,7 @@ class WebServer
     inline void setUseSSL(bool ssl, const char* certFile = "", const char* certPwd = "")
         { sslEnabled = ssl; sslCertFile = certFile; sslCertPwd = certPwd; };
 
+    /// Check whether TLS is enabled.
     inline bool isUseSSL() { return sslEnabled; };
 
   /**
@@ -205,6 +230,7 @@ class WebServer
     */
     inline void setAuthPeerSSL(const bool a = true, const char* caFile = "") { authPeerSsl = a; sslCaFile = caFile; };
 
+    /// Check whether client certificate authentication is required.
     inline bool isAuthPeerSSL() { return authPeerSsl; };
 
     /**
@@ -220,31 +246,19 @@ class WebServer
     */ 
     inline void addLoginPass(const char* login, const char* pass) { authLoginPwdList.push_back(std::string(login)+':'+std::string(pass)); };
 
-    /**
-    * Set http Bearer token decode callback function
-    * @param realm: realm attribute defining scope of resources being accessed
-    * @param decodeCallback: function callback for decoding base64 token and verify signature,
-    * tokb64 is the base64 encoded token, secret is the key used for verify token signature, decoded is the token base64 decoded
-    * without the signature part, returns 0 on success, any other value on fail
-    * @param secret: key used for checking token authentication
-    * @param expirationCallback: function callback for retriving token expiration date, MUST be provided, returns numbers of
-    * seconds since epoch
-    * @param scopesCheckCallback: function callback for checking any extra field present in token, optionnal and can be set to NULL,
-    * if provided, tokenDecoded is the token base64 decoded as provided by decodeCallback, resourceUrl is the url of the resource being accessed (some scopes may require different value to get access to specific resources), errDescr will be updated with a description of the error to insert in HTTP header error code insufficient_scope, return true on sucess
-    */
-    inline void setAuthBearerDecodeCallbacks(std::string& realm,
+    /** Configure Bearer authentication before startService(). Checked per request.
+     * @param realm Name used in the WWW-Authenticate challenge.
+     * @param decodeCallback Verify a compact token. Return zero and populate decoded on success.
+     * @param secret Application-supplied verification material, for example a public key.
+     * @param expirationCallback Return expiry in epoch seconds, or zero to reject.
+     * @param scopesCheckCallback Optional policy for the requested resource. Return zero
+     * for access or nonzero for HTTP 403. The decoded format belongs to the application.
+     */
+    void setAuthBearerDecodeCallbacks(std::string& realm,
                                              int (*decodeCallback) (const std::string& tokb64, std::string& secret, std::string& decoded),
                                              std::string secret,
                                              time_t (*expirationCallback) (std::string& tokenDecoded),
-                                             int (*scopesCheckCallback) (const std::string& tokenDecoded, const std::string& resourceUrl, std::string& errDescr))
-    {
-      authBearerRealm = realm;
-      tokDecodeCallback = decodeCallback;
-      tokDecodeSecret = secret;
-      authBearTokDecExpirationCb = expirationCallback;
-      authBearTokDecScopesCb = scopesCheckCallback;
-      authBearerEnabled = true;
-    };
+                                             int (*scopesCheckCallback) (const std::string& tokenDecoded, const std::string& resourceUrl, std::string& errDescr));
 
     /**
     * Set the path to store uploaded files on disk. Used to set the MPFD function.
@@ -278,7 +292,7 @@ class WebServer
 
     /**
     * Add a websocket
-    * @param endpoint : websocket endpoint
+    * @param endPoint : websocket endpoint
     * @param websocket : WebSocket instance
     */  
     void addWebSocket(const std::string endPoint, WebSocket* websocket) 
@@ -318,18 +332,25 @@ class WebServer
     inline std::map<std::string,time_t>& getPeerDnHistory() { return peerDnHistory; };
  
     ~WebServer();
+    /// Start the listener and worker pool.
     void startService();
     // Control threads only. Keep repositories and endpoints alive until
     // stopService returns. Never call blocking methods from signal handlers.
+    /// Request shutdown and wait for worker completion.
     void stopService();
+    /// Wait for service termination without requesting shutdown.
     void wait();
+    /// Check whether the service is running.
     bool isRunning();
 
+    /// Send one byte range over the active transport.
     static bool httpSend(ClientSockData *client, const void *buf, size_t len);
+    /// Send two successive byte ranges over the active transport.
     static bool httpSend2(ClientSockData *client,
                       const void *buf1, size_t len1,
                       const void *buf2, size_t len2);
 
+    /// Close the connection and release its transport resources.
     inline static void freeClientSockData(ClientSockData *client)
     {
       closeSocket(client);

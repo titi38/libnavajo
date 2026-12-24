@@ -6,6 +6,8 @@
 // ---- ORIGINAL -----
 
 #include "MPFDParser/Parser.h"
+#include <algorithm>
+#include <new>
 
 std::map<std::string, MPFD::Field *> MPFD::Parser::GetFieldsMap()
 {
@@ -43,7 +45,7 @@ MPFD::Parser::~Parser()
 
   // GLSR
   if( DataCollector ) {
-    delete DataCollector;
+    free(DataCollector);
   }
 }
 
@@ -67,27 +69,22 @@ void MPFD::Parser::SetContentType( const std::string type )
 
 void MPFD::Parser::AcceptSomeData( const char *data, const long length )
 {
-  if( Boundary.length() > 0 ) {
-    // Append data to existing accumulator
-    if( DataCollector == NULL ) {
-      DataCollector = new char[length];
-      memcpy( DataCollector, data, length );
-      DataCollectorLength = length;
-    }
-    else {
-      DataCollector = (char *)realloc( DataCollector, DataCollectorLength + length );
-      memcpy( DataCollector + DataCollectorLength, data, length );
-      DataCollectorLength += length;
-    }
-
-    if( DataCollectorLength > MaxDataCollectorLength ) {
-      throw Exception( "Maximum data collector length reached." );
-    }
-
+  if (Boundary.empty()) throw Exception("Multipart content type is missing.");
+  // A transport read can exceed the parser's working set. Feed only the
+  // available space, then stream file bytes to disk before taking more.
+  // Leave room for the delimiter suffix retained across network reads.
+  long offset = 0;
+  while (offset < length) {
+    if (MaxDataCollectorLength <= DataCollectorLength)
+      throw Exception("Maximum data collector length reached.");
+    const long count = std::min(length - offset, MaxDataCollectorLength - DataCollectorLength);
+    char *next = static_cast<char *>(realloc(DataCollector, DataCollectorLength + count));
+    if (!next) throw std::bad_alloc();
+    DataCollector = next;
+    memcpy(DataCollector + DataCollectorLength, data + offset, count);
+    DataCollectorLength += count;
+    offset += count;
     _ProcessData();
-  }
-  else {
-    throw MPFD::Exception( "Accepting data, but content type was not set." );
   }
 }
 
@@ -156,17 +153,8 @@ bool MPFD::Parser::WaitForHeadersEndAndParseThem()
   for( int i = 0; i < DataCollectorLength - 3; i++ ) {
     if( ( DataCollector[i] == 13 ) && ( DataCollector[i + 1] == 10 ) && ( DataCollector[i + 2] == 13 )
         && ( DataCollector[i + 3] == 10 ) ) {
-      long  headers_length = i;
-      char *headers        = new char[headers_length + 1];
-      memset( headers, 0, headers_length + 1 );
-      memcpy( headers, DataCollector, headers_length );
-
-      _ParseHeaders( std::string( headers ) );
-
-      TruncateDataCollectorFromTheBeginning( i + 4 );
-
-      delete [] headers;
-
+      _ParseHeaders(std::string(DataCollector, i));
+      TruncateDataCollectorFromTheBeginning(i + 4);
       return true;
     }
   }
@@ -210,7 +198,10 @@ void MPFD::Parser::_ParseHeaders( std::string headers )
     }
     else {
       ProcessingFieldName         = headers.substr( name_pos + 6, name_end_pos - ( name_pos + 6 ) );
-      Fields[ProcessingFieldName] = new Field();
+      Field *&slot = Fields[ProcessingFieldName];
+      Field *replacement = new Field();
+      delete slot;
+      slot = replacement;
     }
 
 
@@ -233,6 +224,9 @@ void MPFD::Parser::_ParseHeaders( std::string headers )
       else {
         std::string filename = headers.substr( filename_pos + 10, filename_end_pos - ( filename_pos + 10 ) );
         Fields[ProcessingFieldName]->SetFileName( filename );
+        // Even an empty file needs a usable temporary file on disk.
+        if (WhereToStoreUploadedFiles == StoreUploadedFilesInFilesystem)
+          Fields[ProcessingFieldName]->AcceptSomeData(DataCollector, 0);
       }
 
       // find Content-Type if exists
@@ -259,16 +253,8 @@ void MPFD::Parser::SetMaxCollectedDataLength( long max )
 
 void MPFD::Parser::TruncateDataCollectorFromTheBeginning( long n )
 {
-  long TruncatedDataCollectorLength = DataCollectorLength - n;
-
-  char *tmp = DataCollector;
-
-  DataCollector = new char[TruncatedDataCollectorLength];
-  memcpy( DataCollector, tmp + n, TruncatedDataCollectorLength );
-
-  DataCollectorLength = TruncatedDataCollectorLength;
-
-  delete tmp;
+  DataCollectorLength -= n;
+  if (DataCollectorLength) memmove(DataCollector, DataCollector + n, DataCollectorLength);
 }
 
 long MPFD::Parser::BoundaryPositionInDataCollector()

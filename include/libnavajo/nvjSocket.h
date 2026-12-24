@@ -43,7 +43,9 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
+/// Adapt socket option arguments to the platform.
 #define setsockoptCompat setsockopt
+/// Adapt send arguments to the platform.
 #define sendCompat send
 #endif
 
@@ -55,6 +57,7 @@
 * \return true is successful, otherwise false
 ***********************************************************************/
 
+/// Restrict an IPv6 listener to IPv6 traffic.
 inline bool setSocketIp6Only(int socket, bool v6only = true)
 {
   int set = v6only ? 1 : 0;
@@ -68,6 +71,7 @@ inline bool setSocketIp6Only(int socket, bool v6only = true)
 * \return true is successful, otherwise false
 ***********************************************************************/
 
+/// Configure suppression of SIGPIPE where supported.
 inline bool setSocketNoSigpipe(int socket, bool nosigpipe = true)
 {
 #if defined(SO_NOSIGPIPE)
@@ -87,6 +91,7 @@ inline bool setSocketNoSigpipe(int socket, bool nosigpipe = true)
 * \return true is successful, otherwise false
 ***********************************************************************/
 
+/// Configure reuse of the local address.
 inline bool setSocketReuseAddr(int socket, bool reuse = true)
 {
   int optval = reuse ? 1 : 0;
@@ -100,6 +105,7 @@ inline bool setSocketReuseAddr(int socket, bool reuse = true)
 * \return true is successful, otherwise false
 ***********************************************************************/
 
+/// Bind a socket to a named network interface.
 inline bool setSocketBindToDevice(int socket, const char *device)
 {
 #if defined(SO_BINDTODEVICE)
@@ -116,6 +122,7 @@ inline bool setSocketBindToDevice(int socket, const char *device)
 * \return true is successful, otherwise false
 ***********************************************************************/
 
+/// Configure TCP keepalive probes.
 inline bool setSocketKeepAlive(int socket, bool keepAlive)
 {
   int set = keepAlive ? 1 : 0;
@@ -129,6 +136,7 @@ inline bool setSocketKeepAlive(int socket, bool keepAlive)
 * \return true is successful, otherwise false
 ***********************************************************************/
 
+/// Set the linger policy for close.
 inline bool setSocketDoLinger(int socket, bool dolinger)
 {
   linger value;
@@ -144,12 +152,13 @@ inline bool setSocketDoLinger(int socket, bool dolinger)
 * \return true is successful, otherwise false
 ***********************************************************************/
 
+/// Configure I/O timeouts in seconds and microseconds.
 inline bool setSocketSndRcvTimeout(int socket, time_t seconds, long int useconds=0)
 {
 #ifdef WIN32
-  int nTimeout = seconds * 1000 + useconds;
+  int nTimeout = seconds * 1000 + (useconds + 999) / 1000;
   if (  (setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO,(const char*)&nTimeout, sizeof(int)) == 0 )
-     && (setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO,(const char*)&nTimeout, sizeof(int)) == 0 )
+     && (setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO,(const char*)&nTimeout, sizeof(int)) == 0 ))
   return true;
 #else
 
@@ -175,6 +184,7 @@ inline bool setSocketSndRcvTimeout(int socket, time_t seconds, long int useconds
 * \return true is successful, otherwise false
 ***********************************************************************/
 
+/// Set the TCP acknowledgement timeout in milliseconds.
 inline bool setSocketTcpAckTimeout(int socket, int seconds, int milliseconds)
 {
 #if defined(SOL_TCP) && defined(TCP_USER_TIMEOUT)
@@ -207,6 +217,7 @@ inline bool setSocketTcpAckTimeout(int socket, int seconds, int milliseconds)
  * @return true if the operation succeeded, false otherwise
  ***********************************************************************/
 
+/// Configure TCP_NODELAY.
 inline bool setSocketTcpNoDelay(int socket, bool enabled = true)
 {
     int flag = enabled ? 1 : 0;
@@ -225,6 +236,7 @@ inline bool setSocketTcpNoDelay(int socket, bool enabled = true)
  *
  * @return true if the operation succeeded, false otherwise
  ***********************************************************************/
+/// Enable or disable Nagle buffering.
 inline bool setSocketNagleAlgo(int socket, bool enabled = true)
 {
     return setSocketTcpNoDelay(socket, !enabled);

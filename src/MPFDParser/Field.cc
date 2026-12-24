@@ -4,6 +4,7 @@
 // Contacts and other info are on the WEB page:  grigory.info/MPFDParser
 
 #include "MPFDParser/Field.h"
+#include <new>
 #include "MPFDParser/Parser.h"
 
 pthread_mutex_t fileCreation_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -20,7 +21,7 @@ MPFD::Field::~Field()
 {
 
   if( FieldContent ) {
-    delete FieldContent;
+    free(FieldContent);
   }
 
   if( type == FileType ) {
@@ -54,13 +55,9 @@ int MPFD::Field::GetType()
 void MPFD::Field::AcceptSomeData( char *data, long length )
 {
   if( type == TextType ) {
-    if( FieldContent == NULL ) {
-      FieldContent = new char[length + 1];
-    }
-    else {
-      FieldContent = (char *)realloc( FieldContent, FieldContentLength + length + 1 );
-    }
-
+    char *next = static_cast<char *>(realloc(FieldContent, FieldContentLength + length + 1));
+    if (!next) throw std::bad_alloc();
+    FieldContent = next;
     memcpy( FieldContent + FieldContentLength, data, length );
     FieldContentLength += length;
 
@@ -97,6 +94,7 @@ void MPFD::Field::AcceptSomeData( char *data, long length )
         if( file.is_open() ) {
           file.write( data, length );
           file.flush();
+          if (!file) throw Exception("Cannot write multipart temporary file.");
         }
         else {
           throw Exception( std::string( "Cannot write to file " ) + TempDir + "/" + TempFile );
@@ -107,12 +105,9 @@ void MPFD::Field::AcceptSomeData( char *data, long length )
       }
     }
     else { // If files are stored in memory
-      if( FieldContent == NULL ) {
-        FieldContent = new char[length];
-      }
-      else {
-        FieldContent = (char *)realloc( FieldContent, FieldContentLength + length );
-      }
+      char *next = static_cast<char *>(realloc(FieldContent, FieldContentLength + length));
+      if (!next) throw std::bad_alloc();
+      FieldContent = next;
       memcpy( FieldContent + FieldContentLength, data, length );
       FieldContentLength += length;
     }

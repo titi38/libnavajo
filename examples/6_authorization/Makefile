@@ -1,59 +1,27 @@
-##############################
-# EXAMPLE                    #
-# created by T.DESCOMBES     #
-# created by J.COURTAT       #
-#                    2017    #
-##############################
-
-UNAME := $(shell uname)
-
-ifeq ($(UNAME), Linux)
-OS = LINUX
-else ifeq ($(UNAME), Darwin)
-OS = MACOSX
-else
-OS = OTHER
+NAVAJO_BUILD_DIR ?= ../../build-23
+LIBDIR := $(abspath $(NAVAJO_BUILD_DIR)/lib)
+PORT ?= 8446
+CXX ?= g++
+CXXFLAGS ?= -O2 -Wall -Wextra -Wno-unused-parameter
+JSON_CFLAGS ?= $(shell pkg-config --cflags jsoncpp)
+JSON_LIBS ?= $(shell pkg-config --libs jsoncpp)
+CPPFLAGS += -I../../include $(JSON_CFLAGS) $(shell pkg-config --cflags openssl zlib)
+ifeq ($(shell uname -s),Linux)
+CPPFLAGS += -DLINUX
 endif
-
-LIB_DIR      = lib
-CXX 	=  g++
-
-ifeq ($(OS),MACOSX)
-LIBS       = -lnavajo -L../../$(LIB_DIR) -lz $(shell pkg-config --libs-only-L libjwt) $(shell pkg-config --libs-only-l libjwt)
-DEFS            =   -D__darwin__ -D__x86__ -fPIC -fno-common -D_REENTRANT
-CXXFLAGS        =  -O3  -Wdeprecated-declarations
-else
-LIBS       = -lnavajo -L../../$(LIB_DIR) -lz $(shell pkg-config --libs-only-L libjwt) $(shell pkg-config --libs-only-l libjwt) -pthread
-DEFS            =  -DLINUX -Wall -Wno-unused -fexceptions -fPIC -D_REENTRANT
-CXXFLAGS        =  -O3  -Wdeprecated-declarations
-endif
-
-CPPFLAGS	= -I. \
-                   $(shell pkg-config --cflags libjwt)\
-		  -I../../include         \
-                  -I../../MPFDParser-1.1.1  
-
-LD		=  g++
-
-LDFLAGS        =  -Wall -Wno-unused -O4   
-
-EXAMPLE_NAME     = example
-
-EXAMPLE_OBJS = \
-		  example.o
-
-#######################
-# DEPENDENCE'S RULES  #
-#######################
-
-%.o: %.cc
-	$(CXX) -c $< -o $@ $(CXXFLAGS) $(CPPFLAGS) $(DEFS) 
-
-all: $(EXAMPLE_NAME)
-
-$(EXAMPLE_NAME): $(EXAMPLE_OBJS) $(LIB_STATIC_NAME)
-	rm -f $@
-	$(LD) $(LDFLAGS) -o $@ $(EXAMPLE_OBJS) $(LIB_STATIC_NAME) $(LIBS) 
-
+.PHONY: all keys run test clean check
+.DELETE_ON_ERROR:
+all: authorization-demo keys
+check:
+	@test -f "$(LIBDIR)/libnavajo.so" -o -f "$(LIBDIR)/libnavajo.dylib" || { echo "Check NAVAJO_BUILD_DIR=$(NAVAJO_BUILD_DIR)" >&2; exit 1; }
+	@test -n "$(JSON_LIBS)" || { echo "Install libjsoncpp-dev" >&2; exit 1; }
+authorization-demo: example.cc jwt_demo.hh | check
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++11 -pthread $< $(LDFLAGS) -L"$(LIBDIR)" -Wl,-rpath,"$(LIBDIR)" -lnavajo $(JSON_LIBS) $(shell pkg-config --libs openssl zlib) $(LDLIBS) -o $@
+keys:
+	@sh keys.sh
+run: all
+	./authorization-demo $(PORT)
+test: all
+	python3 test.py
 clean:
-	@for i in $(EXAMPLE_OBJS); do  rm -f $$i ; done
+	rm -f authorization-demo

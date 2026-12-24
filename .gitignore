@@ -18,3 +18,38 @@ a.out
 # Generated release metadata (in-source CMake builds)
 /Doxyfile
 /packaging/
+
+# Build directories
+/build-*/
+/cmake-build*/
+/bin/
+
+# Generated documentation
+/docs/html/
+/docs/latex/
+/CMakeDoxyfile.in
+/CMakeDoxygenDefaults.cmake
+
+# Binary packages
+/*.deb
+
+# Benchmark artifacts
+bench/*/bench_crow
+bench/*/bench_drogon
+bench/*/bench_libnavajo
+perf.data*
+
+# Local certificates and uploads
+/examples/myCert.pem
+/examples/5_multipart/upload/
+
+# Patch leftovers
+*.orig
+*.rej
+
+# Python
+__pycache__/
+.venv/
+
+# Generated Doxygen manual pages
+/docs/man/

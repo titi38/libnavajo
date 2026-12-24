@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>libNavajo · HTTP/3</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f5f6;color:#122d39;font:16px/1.5 system-ui,sans-serif}
+main{width:min(720px,92%);margin:7vh auto}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{border-bottom:1px solid #bacbd0;padding-bottom:16px}
+strong{font-size:21px;letter-spacing:-.7px}
+h1{font-size:clamp(34px,6vw,50px);line-height:1.12;letter-spacing:-2px;margin:32px 0 20px}
+section{padding:24px;margin:16px 0;border-radius:16px;background:white;border:1px solid #d5e0e3}
+section:first-of-type{background:#123845;color:#fff}
+h2,label{display:block;font-size:17px;font-weight:650;margin:0 0 10px}
+#proto{font:bold 34px monospace;color:#84efd2}
+button,input{font:inherit;border:0;border-radius:8px;padding:11px 16px}
+button{color:white;background:#096651;font-weight:600;cursor:pointer}
+#refresh{background:#a2f5db;color:#123845}
+input{min-width:0;width:100%;flex:1 1 190px;background:#f2f5f6;border:1px solid #bdcdd0}
+output{display:block;overflow-wrap:anywhere;margin-top:12px}
+pre{overflow:auto;background:#e8eef0;border-radius:8px;padding:14px;font-size:14px}
+small{opacity:.86}
+</style>
+<main>
+<header><strong>libNavajo</strong><code id="origin"></code></header>
+<h1>Quel protocole répond ?</h1>
+<section>
+<div class="row"><div><h2>Dernière requête API</h2><div id="proto">…</div></div>
+<button id="refresh">Relancer le GET</button></div>
+<output id="result" aria-live="polite"></output>
+</section>
+<section>
+<form><label for="message">Écho binaire · POST /api/echo</label>
+<div class="row"><input id="message" value="Bonjour libNavajo !" required maxlength="4096">
+<button>Envoyer</button></div></form>
+<output id="answer" aria-live="polite"></output>
+</section>
+<h2>Vérifier HTTP/3 depuis le terminal</h2>
+<small>Le navigateur choisit le protocole. Pour imposer QUIC, lance cette commande depuis le dossier de l’exemple.</small>
+<pre id="command"></pre>
+</main>
+<script>
+const el = id => document.getElementById(id);
+el('origin').textContent = location.host;
+el('command').textContent = 'curl --http3-only --cacert .tls/cert.pem -i \\\n  ' + location.origin + '/api/info';
+let seq = 0;
+async function request(path,options,output) {
+  const id = ++seq;
+  const url = new URL(path+'?n='+id,location.href);
+  output.textContent = 'En cours…';
+  el('proto').textContent = '…';
+  try {
+    const start = performance.now();
+    const response = await fetch(url,{...options,cache:'no-store'});
+    const bytes = await response.arrayBuffer();
+    const duration = (performance.now()-start).toFixed(1);
+    if (!response.ok) throw Error('HTTP '+response.status);
+    const raw = new TextDecoder().decode(bytes);
+    if (path === '/api/info') {
+      const info = JSON.parse(raw);
+      output.textContent = 'Requête n° '+info.request+' · '+duration+' ms · '+bytes.byteLength+' octets';
+    } else {
+      output.textContent = raw+' · '+bytes.byteLength+' octets · '+duration+' ms';
+    }
+    // Timing data belongs to this fetch, not the initial page navigation.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const timing = performance.getEntriesByName(url.href,'resource').pop();
+    const protocol = timing && timing.nextHopProtocol;
+    if (seq === id) el('proto').textContent =
+      ({h3:'HTTP/3 · QUIC',h2:'HTTP/2','http/1.1':'HTTP/1.1'})[protocol] || protocol || 'Non communiqué';
+  } catch (error) {
+    output.textContent = error.message;
+    if (seq === id) el('proto').textContent = 'Échec';
+  }
+}
+el('refresh').onclick = () => request('/api/info',{},el('result'));
+document.querySelector('form').onsubmit = event => {
+  event.preventDefault();
+  request('/api/echo',{method:'POST',headers:{'Content-Type':'application/octet-stream'},
+    body:new TextEncoder().encode(el('message').value)},el('answer'));
+};
+el('refresh').click();
+</script>
+</html>

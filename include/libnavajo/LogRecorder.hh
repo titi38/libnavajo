@@ -22,7 +22,9 @@
 #include "libnavajo/LogOutput.hh"
 #include "libnavajo/nvjThread.h"
 
+/// Access the shared log recorder.
 #define NVJ_LOG LogRecorder::getInstance()
+/// Format a message through the shared recorder.
 #define NVJ_printf LogRecorder::getInstance()->printf
 
   /**
@@ -63,11 +65,13 @@
 		
 	      theLogRecorder=NULL;
       }
+      /// Enable or suppress debug messages.
       void setDebugMode(bool d=true) { debugMode=d; };
       void addLogOutput(LogOutput *);
       void removeLogOutputs();
 
       void append(const NvjLogSeverity& l, const std::string& msg, const std::string& details="");
+      /// Record each message and detail pair once until reset.
       inline void appendUniq(const NvjLogSeverity& l, const std::string& msg, const std::string& details="")
       {
         bool shouldAppend = false;
@@ -85,6 +89,7 @@
           append(l, msg, details);
       };
 
+			/// Format a variadic message at the selected severity.
 			inline void printf(const NvjLogSeverity severity, const char *fmt, ...)
 			{
 				char buff[4096];
@@ -96,6 +101,7 @@
 				append(severity, buff);
 			}
 
+			/// Reset duplicate suppression.
 			inline void initUniq()
       {
         pthread_mutex_lock(&log_mutex);
@@ -110,6 +116,7 @@
       ~LogRecorder();
       std::string getDateStr();
 
+      /// Registered log output destinations.
       std::list<LogOutput *> logOutputsList_;
 
       static LogRecorder *theLogRecorder;

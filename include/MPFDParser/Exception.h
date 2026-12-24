@@ -16,10 +16,13 @@ namespace MPFD {
 
 class Exception {
 public:
+  /// Store a multipart parsing error.
   Exception( std::string error );
+  /// Copy a multipart parsing error.
   Exception( const Exception &orig );
   virtual ~Exception();
 
+  /// Return the diagnostic message.
   std::string GetError() const;
 
 private:

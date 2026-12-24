@@ -1,0 +1,26 @@
+# Shared build settings for the examples. No hardcoded OpenSSL installation.
+# Override with `make NAVAJO_BUILD_DIR=/absolute/path/to/build` when needed.
+NAVAJO_BUILD_DIR ?= $(if $(wildcard ../../cmake-build/lib/libnavajo.*),../../cmake-build,$(if $(wildcard ../../build-http2/lib/libnavajo.*),../../build-http2,../..))
+NAVAJO_LIB_DIR := $(NAVAJO_BUILD_DIR)/lib
+# Prefer the matching build tool; fall back to an installed one only if needed.
+NAVAJO_PRECOMPILER_EXEC ?= $(or $(wildcard $(NAVAJO_BUILD_DIR)/bin/navajoPrecompiler),$(shell command -v navajoPrecompiler 2>/dev/null),$(NAVAJO_BUILD_DIR)/bin/navajoPrecompiler)
+PKG_CONFIG ?= pkg-config
+NAVAJO_PACKAGES := openssl zlib $(EXTRA_PACKAGES)
+NAVAJO_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(NAVAJO_PACKAGES))
+NAVAJO_LIBS = $(shell $(PKG_CONFIG) --libs $(NAVAJO_PACKAGES))
+NAVAJO_CPPFLAGS := -I. -I../../include -I../../include/MPFDParser
+NAVAJO_PLATFORM := $(if $(filter Linux,$(shell uname)),-DLINUX,$(if $(filter Darwin,$(shell uname)),-D__darwin__))
+NAVAJO_LINK := -L$(NAVAJO_LIB_DIR) -Wl,-rpath,$(abspath $(NAVAJO_LIB_DIR)) -lnavajo
+# For static builds requiring extra dependency flags, pass NAVAJO_EXTRA_LIBS.
+CXXFLAGS ?= -O3 -Wall -Wno-unused -Wdeprecated-declarations
+EXAMPLE_NAME := example
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+.PHONY: all clean check-deps
+all: $(EXAMPLE_NAME)
+
+check-deps:
+	@$(PKG_CONFIG) --exists $(NAVAJO_PACKAGES) || { echo "Missing development dependencies: $(NAVAJO_PACKAGES)" >&2; exit 1; }
+
+%.o: %.cc | check-deps
+	$(CXX) $(CPPFLAGS) $(NAVAJO_CPPFLAGS) $(NAVAJO_CFLAGS) $(NAVAJO_PLATFORM) $(CXXFLAGS) -pthread -c $< -o $@

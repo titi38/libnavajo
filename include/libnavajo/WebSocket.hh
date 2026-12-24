@@ -23,7 +23,9 @@
 #include "libnavajo/WebSocketClient.hh"
 
 // Max latency allowed is fixed to 500ms by default
+/// Default maximum queue latency in milliseconds.
 #define CLIENTSENDING_MAXLATENCY_DEFAULT 500
+/// Default socket I/O timeout in milliseconds.
 #define DEFAULT_WEBSOCKET_TIMEOUT 750
 
 class WebSocket
@@ -39,6 +41,7 @@ class WebSocket
     std::atomic<size_t> maxMessageSize;
 
   public:
+    /// Create a WebSocket endpoint with the requested compression preference.
     WebSocket(bool compression=true);
 
     /**
@@ -49,6 +52,7 @@ class WebSocket
     * Throws std::invalid_argument if the limit cannot accommodate a trailing NUL.
     */
     void setMaxMessageSize(size_t bytes);
+    /// Return the maximum assembled message length in bytes.
     size_t getMaxMessageSize() const;
 
     virtual ~WebSocket()
@@ -62,59 +66,61 @@ class WebSocket
     * Callback on new websocket client connection
     * @param request: the http request object
     */
-    virtual bool onOpening(HttpRequest* /*request*/) { return true; };
+    virtual bool onOpening(HttpRequest* request) { (void)request; return true; };
 
     /**
     * Callback before closing websocket client connection
-    * @param request: the http request object
+    * @param client Connected WebSocket client.
     */
-    virtual void onClosing(WebSocketClient* /*client*/) { };
+    virtual void onClosing(WebSocketClient* client) { (void)client; };
 
     /**
     * Callback on new text message
-    * @param request: the http request object
+    * @param client Connected WebSocket client.
     * @param message: the message
     * @param fin: is the current message finished ?
     */ 
-    virtual void onTextMessage(WebSocketClient* /*client*/, const std::string &/*message*/, const bool /*fin*/)
-    { };
+    virtual void onTextMessage(WebSocketClient* client, const std::string &message, const bool fin)
+    { (void)client; (void)message; (void)fin; };
 
     /**
     * Callback on new binary message
-    * @param request: the http request object
+    * @param client Connected WebSocket client.
     * @param message: the binary message
     * @param len: the message length
     * @param fin: is the current message finished ?
     */ 
-    virtual void onBinaryMessage(WebSocketClient* /*client*/, const unsigned char* /*message*/, size_t /*len*/, const bool /*fin*/)
-    { };
+    virtual void onBinaryMessage(WebSocketClient* client, const unsigned char* message, size_t len, const bool fin)
+    { (void)client; (void)message; (void)len; (void)fin; };
     
     /**
-    * Callback on new pong message (should came after a ping message)
-    * @param request: the http request object
+    * Handle a Pong frame from the peer.
+    * @param client Connected WebSocket client.
     * @param message: the message
     * @param len: the message length
     */     
-    virtual void onPongCtrlFrame(WebSocketClient* /*client*/, const unsigned char* /*message*/, size_t /*len*/)
-    { /* should check application data received is the same than in the ping message */ };
+    virtual void onPongCtrlFrame(WebSocketClient* client, const unsigned char* message, size_t len)
+    { (void)client; (void)message; (void)len; };
 
     /**
-    * Callback on new ping message (should came after a ping message)
-    * @param request: the http request object
+    * Handle an incoming Ping frame.
+    * @param client Connected WebSocket client.
     * @param message: the message
     * @param len: the message length
     * @return true to send an automatic pong reply message
     */     
-    virtual bool onPingCtrlFrame(WebSocketClient* /*client*/, const unsigned char* /*message*/, size_t /*len*/)
-    { return true; };
+    virtual bool onPingCtrlFrame(WebSocketClient* client, const unsigned char* message, size_t len)
+    { (void)client; (void)message; (void)len; return true; };
     
     /**
     * Callback on client close notification
-    * @param request: the http request object
+    * @param client Connected WebSocket client.
+    * @param message Close frame payload.
+    * @param len Payload length in bytes.
     * @return true to send an automatic close reply message
     */ 
-    virtual bool onCloseCtrlFrame(WebSocketClient* /*client*/, const unsigned char* /*message*/, size_t /*len*/)
-    { return true; };
+    virtual bool onCloseCtrlFrame(WebSocketClient* client, const unsigned char* message, size_t len)
+    { (void)client; (void)message; (void)len; return true; };
 
 
     /**
@@ -146,7 +152,7 @@ class WebSocket
 
     /**
     * Send Close Message Notification to all connected clients
-    * @param reasonMsg: the message content
+    * @param message Close payload.
     * @param length: the message length
     */
     inline void sendBroadcastCloseCtrlFrame(const unsigned char *message, size_t length)
@@ -372,8 +378,10 @@ class WebSocket
     }
 
     /**
-    * Get the websocket timeout value in milliseconds
-    * @param ms: the value in milliseconds
+    * Set the socket I/O timeout for new WebSocket clients. Waiting between
+    * complete messages does not consume this timeout. Reads within a frame
+    * or fragmented message and writes still use the socket timeout.
+    * @param ms Timeout in milliseconds, or zero to keep the HTTP socket settings.
     */
     inline void setWebsocketTimeoutInMilliSecond(unsigned short ms)
     {

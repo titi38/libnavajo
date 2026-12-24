@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <future>
+#include <thread>
 #include <set>
 #include <system_error>
 
@@ -46,6 +47,10 @@
 #include <libnavajo/HttpRequest.hh>
 
 #include "libnavajo/WebServer.hh"
+#include "HttpExchange.hh"
+#include "libnavajo/LocalRepository.hh"
+#include "libnavajo/DynamicRepository.hh"
+#include <typeinfo>
 #include "libnavajo/nvjSocket.h"
 #include "libnavajo/nvjGzip.h"
 #include "libnavajo/htonll.h"
@@ -53,10 +58,15 @@
 
 #include "MPFDParser/Parser.h"
 
+/// Default HTTP socket timeout in seconds.
 #define DEFAULT_HTTP_SERVER_SOCKET_TIMEOUT 3
+/// Default TCP listening port.
 #define DEFAULT_HTTP_PORT 8080
+/// Retention interval for connection history.
 #define LOGHIST_EXPIRATION_DELAY 600
+/// HTTP line and body read buffer size.
 #define BUFSIZE 32768
+/// Maximum requests on a persistent connection.
 #define KEEPALIVE_MAX_NB_QUERY 25
 
 const char WebServer::authStr[]="Authorization: Basic ";
@@ -78,10 +88,12 @@ time_t HttpSession::lastExpirationSearchTime=0;
 time_t HttpSession::sessionLifeTime=20*60;
 
 #ifndef MSG_NOSIGNAL
+  /// Fallback flag on platforms without MSG_NOSIGNAL.
   #define MSG_NOSIGNAL 0
 #endif
 
 #ifndef LIBNAVAJO_MAX_HTTP_BODY_SIZE
+/// Default maximum HTTP request body size in bytes.
 #define LIBNAVAJO_MAX_HTTP_BODY_SIZE (64ULL * 1024 * 1024)
 #endif
 
@@ -128,11 +140,17 @@ namespace
 
 // State lives for one service run. One control thread joins, concurrent
 // callers wait on its completion without retaining a pointer to the server.
+/** @brief State for one service run, synchronized by the connection queue mutex. */
 struct WebServer::Run {
+  /// Worker threads joined during shutdown.
   std::vector<pthread_t> workers;
+  /// HTTP descriptors that shutdown must interrupt.
   std::set<int> active;
+  /// Whether a caller has claimed the join.
   bool joining = false;
+  /// Signal completion to all waiters.
   std::promise<void> done;
+  /// Shared notification of service termination.
   std::shared_future<void> completion = done.get_future().share();
 };
 
@@ -149,7 +167,7 @@ void joinServerThread(pthread_t id) {
 WebServer::WebServer(): threadWebServer(), sslCtx(NULL), s_server_session_id_context(1),
                         tokDecodeCallback(NULL), authBearTokDecExpirationCb(NULL), authBearTokDecScopesCb(NULL),
                         authBearerEnabled(false),
-                        httpdAuth(false), exiting(false), run(nullptr),
+                        http2Enabled(false), exiting(false), run(nullptr),
                         nbServerSock(0), disableIpV4(false), disableIpV6(false),
                         socketTimeoutInSecond(DEFAULT_HTTP_SERVER_SOCKET_TIMEOUT), tcpPort(DEFAULT_HTTP_PORT),
                         threadsPoolSize(64), mutipartMaxCollectedDataLength( 20*1024 ),
@@ -256,8 +274,13 @@ bool WebServer::isUserAllowed(const std::string &pwdb64, std::string& login)
 
   if (!isNewUser)
   {
+    // Restore the authenticated username for every request, including a new
+    // HTTP/2 stream that reuses the already validated credentials.
+    const std::string cachedLoginPwd = base64_decode(pwdb64.c_str());
+    const size_t sep = cachedLoginPwd.find(':');
+    if (sep != std::string::npos) login = cachedLoginPwd.substr(0, sep);
     pthread_mutex_unlock( &usersAuthHistory_mutex );
-    return true;
+    return sep != std::string::npos;
   }
 
   // It's a new user !
@@ -295,107 +318,58 @@ bool WebServer::isUserAllowed(const std::string &pwdb64, std::string& login)
   return authOK;
 }
 
-/**
-* Http Bearer token authentication
-* @param tokb64: the token string in base64 format
-* @param resourceUrl: the token string in base64 format
-* @param respHeader: headers to add in HTTP response in case of failed authentication, on tail of WWW-Authenticate attribute
-* @return true if token is allowed
-*/
+void WebServer::setAuthBearerDecodeCallbacks(std::string& realm,
+                                             int (*decodeCallback) (const std::string& tokb64, std::string& secret, std::string& decoded),
+                                             std::string secret,
+                                             time_t (*expirationCallback) (std::string& tokenDecoded),
+                                             int (*scopesCheckCallback) (const std::string& tokenDecoded, const std::string& resourceUrl, std::string& errDescr))
+    {
+      authBearerRealm = realm;
+      tokDecodeCallback = decodeCallback;
+      tokDecodeSecret = secret;
+      authBearTokDecExpirationCb = expirationCallback;
+      authBearTokDecScopesCb = scopesCheckCallback;
+      authBearerEnabled = true;
+    }
+
+/** Validate one Bearer request. The scope decision is specific to its resource.
+ * Do not retain a credential or include it in a diagnostic.
+ */
 bool WebServer::isTokenAllowed(const std::string &tokb64,
                                const std::string &resourceUrl,
-                               std::string &respHeader)
+                               std::string &respHeader, bool &forbidden)
 {
-  std::string logAuth = "WebServer: Authentication passed for token '"+tokb64+"'";
-  NvjLogSeverity logAuthLvl = NVJ_DEBUG;
-  time_t t = time ( NULL );
-  struct tm * timeinfo;
-  bool isTokenExpired = true;
-  bool authOK = false;
-  time_t expiration = 0;
+  const std::string challenge = respHeader;
+  forbidden = false;
+  respHeader = challenge + ", error=\"invalid_token\"";
+  if (tokb64.empty() || !tokDecodeCallback || !authBearTokDecExpirationCb) return false;
 
-  timeinfo = localtime ( &t );
-  t = mktime ( timeinfo );
-
-  pthread_mutex_lock( &tokensAuthHistory_mutex );
-  std::map<std::string,time_t>::iterator i = tokensAuthHistory.find (tokb64);
-
-  if (i != tokensAuthHistory.end())
-  {
-    NVJ_LOG->append(NVJ_DEBUG, "WebServer: token already authenticated");
-
-    /* get current timeinfo and compare to the one previously stored */
-    isTokenExpired = t > i->second;
-
-    if (isTokenExpired)
-    {
-      /* Remove token from the map to avoid infinite grow of it */
-      tokensAuthHistory.erase(tokb64);
-      NVJ_LOG->append(NVJ_DEBUG, "WebServer: removing outdated token from cache '"+tokb64+"'");
+  // Preserve the existing serialization contract for application callbacks.
+  struct Guard {
+    pthread_mutex_t* mutex;
+    explicit Guard(pthread_mutex_t* m): mutex(m) { pthread_mutex_lock(mutex); }
+    ~Guard() { pthread_mutex_unlock(mutex); }
+  } lock(&tokensAuthHistory_mutex);
+  try {
+    std::string decoded;
+    if (tokDecodeCallback(tokb64, tokDecodeSecret, decoded)) return false;
+    const time_t expiry = authBearTokDecExpirationCb(decoded);
+    const time_t now = time(nullptr);
+    if (now == time_t(-1) || expiry <= now) return false;
+    std::string detail;
+    if (authBearTokDecScopesCb && authBearTokDecScopesCb(decoded, resourceUrl, detail)) {
+      forbidden = true;
+      respHeader = challenge + ", error=\"insufficient_scope\"";
+      if (!detail.empty() && detail.find_first_not_of(
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._:-") == std::string::npos)
+        respHeader += ", error_description=\"" + detail + "\"";
+      return false;
     }
-
-    pthread_mutex_unlock( &tokensAuthHistory_mutex );
-    return !isTokenExpired;
+    return true;
+  } catch (...) {
+    NVJ_LOG->append(NVJ_WARNING, "Bearer verification callback failed");
+    return false;
   }
-
-  // It's a new token !
-
-  std::string tokDecoded;
-
-  // Use callback configured to decode token
-  if (tokDecodeCallback(tokb64, tokDecodeSecret, tokDecoded))
-  {
-    logAuth = "WebServer: Authentication failed for token '"+tokb64+"'";
-    respHeader = "realm=\"" + authBearerRealm;
-    respHeader += "\",error=\"invalid_token\", error_description=\"invalid signature\"";
-    goto end;
-  }
-
-  // retrieve expiration date
-  expiration = authBearTokDecExpirationCb(tokDecoded);
-
-  if (!expiration)
-  {
-    logAuth = "WebServer: Authentication failed, expiration date not found for token '"+tokb64+"'";
-    respHeader = "realm=\"" + authBearerRealm;
-    respHeader += "\",error=\"invalid_token\", error_description=\"no expiration in token\"";
-    goto end;
-  }
-
-  if (expiration < t)
-  {
-    logAuth = "WebServer: Authentication failed, validity expired for token '"+tokb64+"'";
-    respHeader = "realm=\"" + authBearerRealm;
-    respHeader += "\",error=\"invalid_token\", error_description=\"token expired\"";
-    goto end;
-  }
-
-  // check for extra attribute if any callback was set to that purpose
-  if (authBearTokDecScopesCb)
-  {
-    std::string errDescr;
-
-    if (authBearTokDecScopesCb(tokDecoded, resourceUrl, errDescr))
-    {
-      logAuth = "WebServer: Authentication failed, invalid scope for token '"+tokb64+"'";
-      respHeader = "realm=\"" + authBearerRealm;
-      respHeader += "\",error=\"insufficient_scope\",error_description=\"";
-      respHeader += errDescr +"\"";
-      goto end;
-    }
-  }
-
-  // All checks passed successfully, store the token to speed up processing of next request
-  // proposing same token
-  authOK = true;
-  logAuthLvl = NVJ_INFO;
-  tokensAuthHistory[tokb64] = expiration;
-
-end:
-  pthread_mutex_unlock( &tokensAuthHistory_mutex );
-  NVJ_LOG->append(logAuthLvl, logAuth);
-
-  return authOK;
 }
 
 /***********************************************************************
@@ -576,8 +550,16 @@ static void addExtraHeader(const char* l, HttpRequestHeadersMap& m)
 * \return true if the socket must to close
 ***********************************************************************/
 
-bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
+bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/, HttpExchange* exchange)
 {
+  // In H2 mode all I/O is scoped to one validated stream. Never write an
+  // HTTP/1 response to the underlying H2 connection.
+  auto sendResponse = [&](const void* data, size_t len) {
+    return exchange ? exchange->write(data, len) : httpSend(client, data, len);
+  };
+  auto sendResponse2 = [&](const void* h, size_t hn, const void* b, size_t bn) {
+    return sendResponse(h, hn) && sendResponse(b, bn);
+  };
   char bufLine[BUFSIZE];
   HttpRequestMethod requestMethod;
   size_t requestContentLength=0;
@@ -611,14 +593,15 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
   bool isQueryStr=false;
   std::string authRespHeader;
 
-  if (authBearerEnabled)
-  {
-    authOK = false;
-    authRespHeader = "realm=\"Restricted area: please provide valid token\"";
-  }
-
   do
   {
+    std::string bearer;
+    bool authorizationSeen = false;
+    bool forbidden = false;
+    if (authBearerEnabled) {
+      authOK = false;
+      authRespHeader = "realm=\"" + authBearerRealm + "\"";
+    }
     size_t bodyLimit = 0;
     bool firstLine = true;
     // Initialisation /////////
@@ -654,7 +637,9 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
       bufLineLen=0;
       *bufLine='\0';
 
-      if (sslEnabled)
+      if (exchange)
+        bufLineLen=exchange->readLine(bufLine, BUFSIZE-1);
+      else if (sslEnabled)
       {
         bufLineLen=BIO_gets(client->bio, bufLine, BUFSIZE-1);
       }
@@ -670,7 +655,7 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
           bufLine[bufLineLen-2] != '\r' || bufLine[bufLineLen-1] != '\n')
       {
         const std::string msg = getHttpHeader("400 Bad Request", 0, false);
-        httpSend(client, msg.c_str(), msg.length());
+        sendResponse(msg.c_str(), msg.length());
         goto FREE_RETURN_TRUE;
       }
       // Snapshot after receiving the first line, not while waiting for the
@@ -685,6 +670,23 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
         bufLine[bufLineLen-2]='\0';
         j = 0;
         while (bufLine[j] == ' ' || bufLine[j] == '\t') ++j;
+
+        // A persistent connection may carry a different identity per request.
+        if (authBearerEnabled && strncasecmp(bufLine+j, "Authorization:", 14) == 0) {
+          if (authorizationSeen) {
+            const std::string msg = getHttpHeader("400 Bad Request", 0, false);
+            sendResponse(msg.data(), msg.size());
+            goto FREE_RETURN_TRUE;
+          }
+          authorizationSeen = true;
+          const char* value = bufLine+j+14;
+          while (*value == ' ' || *value == '\t') ++value;
+          if (strncasecmp(value, "Bearer ", 7) == 0) {
+            bearer = value+7;
+            trim(bearer);
+          }
+          continue;
+        }
 
         // decode login/passwd
         if ( strncmp(bufLine+j, authStr, sizeof authStr - 1 ) == 0)
@@ -758,7 +760,7 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
           {
             const std::string msg = getHttpHeader(status == 413 ?
                 "413 Content Too Large" : "400 Bad Request", 0, false);
-            httpSend(client, msg.c_str(), msg.length());
+            sendResponse(msg.c_str(), msg.length());
             goto FREE_RETURN_TRUE;
           }
           requestContentLength = parsed;
@@ -864,18 +866,7 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
           }
         }
 
-        //  authorization through bearer token, RFC 6750
-        if ( strncmp(bufLine+j, authBearerStr, sizeof authBearerStr - 1 ) == 0)
-        {
-            j+=sizeof authBearerStr - 1;
 
-            std::string tokb64="";
-            while ( j < (unsigned)bufLineLen && *(bufLine + j) != 0x0d && *(bufLine + j) != 0x0a)
-                tokb64+=*(bufLine + j++);
-            if (authBearerEnabled)
-                authOK=isTokenAllowed(tokb64, urlBuffer, authRespHeader);
-            continue;
-        }
       }
     }
 
@@ -885,32 +876,36 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
     {
       const std::string msg = getHttpHeader(contentLengthSeen ?
           "400 Bad Request" : "501 Not Implemented", 0, false);
-      httpSend(client, msg.c_str(), msg.length());
+      sendResponse(msg.c_str(), msg.length());
       goto FREE_RETURN_TRUE;
     }
+
+    if (authBearerEnabled && !bearer.empty() && urlBuffer)
+      authOK = isTokenAllowed(bearer, urlBuffer, authRespHeader, forbidden);
 
     if (!authOK)
     {
       const char *abh = authRespHeader.empty()? NULL: authRespHeader.c_str();
-      std::string msg = getHttpHeader( "401 Authorization Required", 0, false, abh);
-      httpSend(client, (const void*) msg.c_str(), msg.length());
+      std::string msg = getHttpHeader(forbidden ? "403 Forbidden" : "401 Authorization Required", 0, false, abh);
+      sendResponse((const void*) msg.c_str(), msg.length());
       goto FREE_RETURN_TRUE;
     }
 
     if ( requestMethod == UNKNOWN_METHOD )
     {
       std::string msg = getNotImplementedErrorMsg();
-      httpSend(client, (const void*) msg.c_str(), msg.length());
+      sendResponse((const void*) msg.c_str(), msg.length());
       goto FREE_RETURN_TRUE;
     }
 
     if (websocket)
     {
+      if (exchange) goto FREE_RETURN_TRUE;
       if (requestMethod != GET_METHOD || webSocketClientKey == NULL || webSocketVersion != 13)
       {
         NVJ_LOG->append(NVJ_WARNING, "WebServer: invalid WebSocket handshake");
         std::string msg = getHttpHeader("400 Bad Request", 0, false);
-        httpSend(client, (const void*) msg.c_str(), msg.length());
+        sendResponse((const void*) msg.c_str(), msg.length());
         goto FREE_RETURN_TRUE;
       }
     }
@@ -952,7 +947,7 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/)
 
     #ifdef DEBUG_TRACES
     char logBuffer[BUFSIZE];
-    snprintf(logBuffer, BUFSIZE, "Request : url='%s'  reqType='%d'  param='%s'  requestCookies='%s'  (httpVers=%s keepAlive=%d zipSupport=%d closing=%d)\n", urlBuffer, requestMethod, requestParams, requestCookies, httpVers, keepAlive, client->compression, closing );
+    snprintf(logBuffer, BUFSIZE, "Request : url='%s'  reqType='%d'  hasParams=%d  hasCookies=%d  (httpVers=%s keepAlive=%d zipSupport=%d closing=%d)\n", urlBuffer, requestMethod, requestParams != NULL, requestCookies != NULL, httpVers, keepAlive, client->compression, closing );
     NVJ_LOG->append(NVJ_DEBUG, logBuffer);
     #endif
     
@@ -989,7 +984,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
       connection,
       body);
 
-  if (len <= 0 || !httpSend(client, response, (size_t)len))
+  if (len <= 0 || !sendResponse(response, (size_t)len))
     goto FREE_RETURN_TRUE;
 
   if (closing)
@@ -1020,7 +1015,13 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
     }
 
     // Read request content
-    if ( requestContentLength )
+    if (requestContentLength && exchange && !urlencodedForm && !mutipartContentParser &&
+        exchange->takeBody(payload,requestContentLength))
+    {
+      // The completed H2 DATA buffer is now the HttpRequest payload. Avoid
+      // copying through the temporary read buffer and reallocating a vector.
+    }
+    else if ( requestContentLength )
     {
       size_t datalen = 0;
 
@@ -1029,7 +1030,9 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
         char buffer[BUFSIZE];
         size_t requestedLength = ( requestContentLength-datalen > BUFSIZE) ? BUFSIZE : requestContentLength-datalen;
 
-        if (sslEnabled)
+        if (exchange)
+          bufLineLen=exchange->read(buffer, requestedLength);
+        else if (sslEnabled)
         {
           // Request bodies are binary; BIO_read does not append a NUL byte.
           bufLineLen=BIO_read(client->bio, buffer, static_cast<int>(requestedLength));
@@ -1104,7 +1107,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
 
         std::string header = getHttpWebSocketHeader("101 Switching Protocols", webSocketClientKey, client->compression == ZLIB);
 
-        if (! httpSend(client, (const void*) header.c_str(), header.length()) )
+        if (! sendResponse((const void*) header.c_str(), header.length()) )
           goto FREE_RETURN_TRUE;
 
         HttpRequest* request=new HttpRequest(requestMethod, urlBuffer, requestParams, requestCookies, requestExtraHeaders, requestOrigin, username, client, mimeType, &payload, mutipartContentParser);
@@ -1128,7 +1131,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
         NVJ_LOG->append(NVJ_WARNING,bufLinestr);
 
         std::string msg = getNotFoundErrorMsg();
-        httpSend(client, (const void*) msg.c_str(), msg.length());
+        sendResponse((const void*) msg.c_str(), msg.length());
 
         goto FREE_RETURN_TRUE;
       }
@@ -1173,7 +1176,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
       NVJ_LOG->append(NVJ_DEBUG,bufLinestr);
 
       std::string msg = getNotFoundErrorMsg();
-      httpSend(client, (const void*) msg.c_str(), msg.length());
+      sendResponse((const void*) msg.c_str(), msg.length());
 
       goto FREE_RETURN_TRUE;
     }
@@ -1185,7 +1188,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
       if ( webpage == NULL || !webpageLen)
       {
         std::string msg =  getHttpHeader( response.getHttpReturnCodeStr().c_str(), 0, false ); //getNoContentErrorMsg();
-        httpSend(client, (const void*) msg.c_str(), msg.length());
+        sendResponse((const void*) msg.c_str(), msg.length());
 	      if (webpage != NULL)
           (*repo)->freeFile(webpage);
         goto FREE_RETURN_TRUE;
@@ -1211,7 +1214,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
         {
           NVJ_LOG->append(NVJ_ERROR, "Webserver: gunzip decompression failed !");
           std::string msg = getInternalServerErrorMsg();
-          httpSend(client, (const void*) msg.c_str(), msg.length());
+          sendResponse((const void*) msg.c_str(), msg.length());
           (*repo)->freeFile(gzipWebPage);
           goto FREE_RETURN_TRUE;
         }
@@ -1220,7 +1223,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
       {
           NVJ_LOG->append(NVJ_ERROR, "Webserver: nvj_gunzip raised an exception");
           std::string msg = getInternalServerErrorMsg();
-          httpSend(client, (const void*) msg.c_str(), msg.length());
+          sendResponse((const void*) msg.c_str(), msg.length());
           (*repo)->freeFile(gzipWebPage);
           goto FREE_RETURN_TRUE;
       }
@@ -1238,7 +1241,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
           {
             NVJ_LOG->append(NVJ_ERROR, "Webserver: gunzip compression failed !");
             std::string msg = getInternalServerErrorMsg();
-            httpSend(client, (const void*) msg.c_str(), msg.length());
+            sendResponse((const void*) msg.c_str(), msg.length());
             (*repo)->freeFile(webpage);
             goto FREE_RETURN_TRUE;
           }
@@ -1253,7 +1256,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
           {
               NVJ_LOG->append(NVJ_ERROR, "Webserver: nvj_gzip raised an exception");
               std::string msg = getInternalServerErrorMsg();
-              httpSend(client, (const void*) msg.c_str(), msg.length());
+              sendResponse((const void*) msg.c_str(), msg.length());
               (*repo)->freeFile(webpage);
               goto FREE_RETURN_TRUE;
           }
@@ -1266,12 +1269,27 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
       closing = true;
     }
 
-    if (sizeZip>0 && (client->compression == GZIP))
+    // The exact built-in dynamic/local repository types return independently
+    // malloc-owned buffers. Do not retain a custom repository's buffer: its
+    // freeFile implementation and ownership conventions may differ.
+    unsigned char* adopted = nullptr;
+    const bool mallocRepository = exchange &&
+      (typeid(**repo) == typeid(LocalRepository) || typeid(**repo) == typeid(DynamicRepository));
+    auto sendFile = [&](const std::string& header, unsigned char* data, size_t length,
+                        bool independentlyAllocated) {
+      if (exchange && independentlyAllocated)
+      {
+        if (!exchange->adopt(header.data(),header.size(),data,length)) return false;
+        adopted = data;
+        return true;
+      }
+      return sendResponse2(header.data(),header.size(),data,length);
+    };
+    const bool sendGzip = sizeZip>0 && client->compression == GZIP;
+    if (sendGzip)
     {
       std::string header = getHttpHeader(response.getHttpReturnCodeStr().c_str(), sizeZip, keepAlive, NULL, true, &response);
-      if ( ! httpSend2(client,
-                     header.c_str(), header.length(),
-                     gzipWebPage, sizeZip) )
+      if (!sendFile(header,gzipWebPage,sizeZip,!zippedFile || mallocRepository))
       {
         NVJ_LOG->append(NVJ_ERROR, std::string("Webserver: httpSend failed sending the zipped page: ") + urlBuffer + std::string("- err: ") + strerror(errno));
         closing=true;
@@ -1280,29 +1298,29 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
     else
     {
       std::string header = getHttpHeader(response.getHttpReturnCodeStr().c_str(), webpageLen, keepAlive, NULL, false, &response);
-      if ( !httpSend2(client, (const void*) header.c_str(), header.length(),
-                    (const void*) webpage, webpageLen) )
+      if (!sendFile(header,webpage,webpageLen,(zippedFile && client->compression == NONE) || mallocRepository))
       {
         NVJ_LOG->append(NVJ_ERROR, std::string("Webserver: httpSend failed sending the page: ") + urlBuffer + std::string("- err: ") + strerror(errno));
         closing=true;
       }
     }
 
-    if (sizeZip>0 && !zippedFile) // cas compression = double desalloc
+    // Preserve the established release path for buffers that were not adopted.
+    // The adopted buffer (if any) is released by its stream, including reset/EOF.
+    if (sizeZip>0 && !zippedFile)
     {
-      free (gzipWebPage);
-      (*repo)->freeFile(webpage); 
+      if (gzipWebPage != adopted) free(gzipWebPage);
+      if (webpage != adopted) (*repo)->freeFile(webpage);
     }
-    else
-      if ((client->compression == NONE) && zippedFile) // cas décompression = double desalloc
-      {
-        free (webpage);
-        (*repo)->freeFile(gzipWebPage);
-      }
-      else
-        (*repo)->freeFile(webpage); 
+    else if (client->compression == NONE && zippedFile)
+    {
+      if (webpage != adopted) free(webpage);
+      if (gzipWebPage != adopted) (*repo)->freeFile(gzipWebPage);
+    }
+    else if (webpage != adopted)
+      (*repo)->freeFile(webpage);
   }
-  while (keepAlive && !closing && !exiting);
+  while (!exchange && keepAlive && !closing && !exiting);
 
   /////////////////
   FREE_RETURN_TRUE:
@@ -1315,7 +1333,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
   if (mutipartContent != NULL) free (mutipartContent);
   if (mutipartContentParser != NULL) delete mutipartContentParser;
 
-  clearRecvBuffer(client->socketId);
+  if (!exchange) clearRecvBuffer(client->socketId);
 
   return true;
 }
@@ -1468,8 +1486,9 @@ const char* WebServer::get_mime_type(const char *name)
   char *ext = strrchr(const_cast<char*>(name), '.');
   if (!ext) return NULL;
 
-  char extLowerCase[6]; unsigned i=0;
-  for (; i<5 && i<strlen(ext); i++)
+  char extLowerCase[7]; unsigned i=0;
+  if (strlen(ext) >= sizeof(extLowerCase)) return NULL;
+  for (; ext[i]; i++)
     { extLowerCase[i]=ext[i]; if((extLowerCase[i]>='A')&&(extLowerCase[i]<='Z')) extLowerCase[i]+= 'a'-'A'; }
   extLowerCase[i]='\0';
 
@@ -1527,12 +1546,12 @@ std::string WebServer::getHttpHeader(const char *messageType,
   std::string header="HTTP/1.1 "+std::string(messageType)+std::string("\r\n");
   time ( &rawtime );
   gmtime_r ( &rawtime, &timeinfo );
-  strftime (timeBuf,200,"Date: %a, %d %b %Y %H:%M:%S GMT", &timeinfo);
-  header+=std::string(timeBuf)+"\r\n";
+  strftime (timeBuf,200,"%a, %d %b %Y %H:%M:%S GMT", &timeinfo);
+  header+="Date: "+std::string(timeBuf)+"\r\n";
 
   header+=webServerName+"\r\n";
 
-  if (strncmp(messageType, "401", 3) == 0)
+  if (strncmp(messageType, "401", 3) == 0 || (authBearerAdditionalHeaders && strncmp(messageType, "403", 3) == 0))
   {
     if (authBearerAdditionalHeaders)
     {
@@ -1694,7 +1713,7 @@ u_short WebServer::init()
   char portStr[10];
   snprintf(portStr ,10, "%d", tcpPort);
 
-  if (getaddrinfo(NULL, portStr, &hints, &result) != 0)
+  if (getaddrinfo(http3Loopback ? "127.0.0.1" : NULL, portStr, &hints, &result) != 0)
     fatalError("WebServer : getaddrinfo error ");
 
   for (rp = result; rp != NULL && nbServerSock < sizeof(server_sock)/sizeof(int) ; rp = rp->ai_next)
@@ -1758,6 +1777,9 @@ WebServer::~WebServer()
 
 void WebServer::startService()
 {
+  if (http3Loopback && (!sslEnabled || !tcpPort || disableIpV4 || !device.empty() ||
+      !hostsAllowed.empty() || authPeerSsl || authBearerEnabled || !sslCertPwd.empty()))
+    throw std::logic_error("HTTP/3 loopback requires IPv4, TLS, a port, an unencrypted PEM and no device, IP ACL, mTLS or Bearer policy");
   std::unique_ptr<Run> next(new Run);
   pthread_mutex_lock(&clientsQueue_mutex);
   if (run) {
@@ -1923,6 +1945,8 @@ void WebServer::initialize_ctx(const char *certfile, const char *cafile, const c
     ::exit(1);
   }
 
+  configureHttp2();
+
   SSL_CTX_set_session_id_context(sslCtx, (const unsigned char*)&s_server_session_id_context, sizeof s_server_session_id_context); 
 
   if ( authPeerSsl )
@@ -2059,7 +2083,7 @@ void WebServer::poolThreadProcessing()
 
     setSocketTcpNoDelay(client->socketId, true);
 
-    if (accept_request(client, authSSL))
+    if (acceptHttp2(client) || accept_request(client, authSSL))
       freeClientSockData (client);
   }
   httpOwner = nullptr;
@@ -2119,8 +2143,12 @@ void WebServer::threadProcessing()
   sigprocmask(SIG_BLOCK, &set, NULL);
 
   ushort port=init();
+  std::thread quic;
+  if (http3Loopback) {
+    try { quic = std::thread(&WebServer::runHttp3Loopback, this); }
+    catch (...) { NVJ_LOG->append(NVJ_ERROR,"HTTP/3 worker unavailable"); }
+  }
 
-  httpdAuth = authLoginPwdList.size() ;
   initPoolThreads();
 
   char buf[300]; snprintf(buf, 300, "WebServer : Listen on port %d", port);
@@ -2224,6 +2252,7 @@ void WebServer::threadProcessing()
     }
   }
 
+  if (quic.joinable()) quic.join();
   free(pfd);
   while (nbServerSock) close(server_sock[--nbServerSock]);
 
@@ -2447,8 +2476,8 @@ std::string WebServer::getHttpWebSocketHeader(const char *messageType, const cha
 
   time ( &rawtime );
   gmtime_r ( &rawtime, &timeinfo );
-  strftime (timeBuf,200,"Date: %a, %d %b %Y %H:%M:%S GMT", &timeinfo);
-  header+=std::string(timeBuf)+"\r\n";
+  strftime (timeBuf,200,"%a, %d %b %Y %H:%M:%S GMT", &timeinfo);
+  header+="Date: "+std::string(timeBuf)+"\r\n";
 
   header+=webServerName+"\r\n";
 

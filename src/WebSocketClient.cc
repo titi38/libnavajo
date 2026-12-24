@@ -26,9 +26,11 @@
 #include <vector>
 #include <cerrno>
 
+/// Maximum bytes per WebSocket read.
 #define BUFSIZE 32768
 
 #ifndef LIBNAVAJO_MAX_WEBSOCKET_MESSAGE_SIZE
+/// Default limit on assembled WebSocket messages in bytes.
 #define LIBNAVAJO_MAX_WEBSOCKET_MESSAGE_SIZE (16ULL * 1024 * 1024)
 #endif
 namespace
@@ -122,9 +124,12 @@ void WebSocketClient::receivingThread()
   unsigned char fragmentedOpcode = 0;
   std::vector<unsigned char> fragmentedPayload;
 
-  if ( websocket->getWebsocketTimeoutInMilliSecond()
-     && !setSocketSndRcvTimeout(client->socketId, 0, websocket->getWebsocketTimeoutInMilliSecond()) )
-  { // Reduce socket timeout
+  // The socket helper takes seconds and microseconds. Zero keeps the
+  // existing socket settings, as before the HTTP upgrade.
+  const unsigned timeoutMs = websocket->getWebsocketTimeoutInMilliSecond();
+  if (timeoutMs && !setSocketSndRcvTimeout(client->socketId, timeoutMs / 1000,
+                                          (timeoutMs % 1000) * 1000L))
+  {
     NVJ_LOG->appendUniq(NVJ_ERROR, "WebSocketClient : setSocketSndRcvTimeout error");
     closeRecv();
     return;
@@ -165,6 +170,21 @@ void WebSocketClient::receivingThread()
   {
     while (!closing)
     {
+      // An idle chat is normal. Wait for the first byte without applying
+      // the per-I/O timeout between complete messages. shutdown() wakes
+      // poll during teardown. A buffered TLS frame may already be available
+      // even when the underlying descriptor is no longer readable.
+      if (!fragmented && (!client->bio || !BIO_pending(client->bio)))
+      {
+        struct pollfd fd = {};
+        fd.fd = client->socketId;
+        fd.events = POLLIN;
+        int ready;
+        do {
+          ready = poll(&fd, 1, -1);
+        } while (ready < 0 && errno == EINTR && !closing);
+        if (closing || ready <= 0 || !(fd.revents & POLLIN)) break;
+      }
       unsigned char header[2];
       if (!readExact(header, sizeof(header))) break;
       const bool fin = (header[0] & 0x80) != 0;

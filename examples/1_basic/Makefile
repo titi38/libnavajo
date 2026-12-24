@@ -4,77 +4,23 @@
 #                    2015    #
 ##############################
 
-OUTPUTFILENAME = PrecompiledRepository.cc
-NAVAJO_PRECOMPILER_EXEC = ../../bin/navajoPrecompiler
+# Shared settings (OpenSSL and zlib detected by pkg-config).
+include ../Makefile.common
 
-UNAME := $(shell uname)
-LBITS := $(shell getconf LONG_BIT)
+EXAMPLE_OBJS := PrecompiledRepository.o example.o
 
-ifeq ($(UNAME), Linux)
-OS = LINUX
-else ifeq ($(UNAME), Darwin)
-OS = MACOSX
-else
-OS = OTHER
-endif
+OUTPUTFILENAME := PrecompiledRepository.cc
 
-LIB_DIR      = lib
-CXX 	=  g++
-
-ifeq ($(OS),MACOSX)
-LIBSSL_DIR = /usr/local/Cellar/openssl/1.0.1j
-LIBS       = -lnavajo -L../../$(LIB_DIR) -lz  -L$(LIBSSL_DIR)/lib -lssl -lcrypto 
-DEFS            =   -D__darwin__ -D__x86__ -fPIC -fno-common -D_REENTRANT
-CXXFLAGS        =  -O3  -Wdeprecated-declarations
-else
-LIBS       = -lnavajo -L../../$(LIB_DIR) -lz -lssl -lcrypto -pthread 
-DEFS            =  -DLINUX -Wall -Wno-unused -fexceptions -fPIC -D_REENTRANT
-CXXFLAGS        =  -O4  -Wdeprecated-declarations
-endif
-
-
-CPPFLAGS	= -I. \
-                  -I$(LIBSSL_DIR)/include \
-		  -I../../include         \
-                  -I../../MPFDParser-1.1.1  
-
-LD		=  g++
-
-LDFLAGS        =  -Wall -Wno-unused -O3   
-
-EXAMPLE_NAME     = example
-
-EXAMPLE_OBJS = \
-		  PrecompiledRepository.o \
-		  example.o
-
-
-#######################
-# DEPENDENCE'S RULES  #
-#######################
-
-%.o: %.cc
-	$(CXX) -c $< -o $@ $(CXXFLAGS) $(CPPFLAGS) $(DEFS) 
-
-all: $(EXAMPLE_NAME)
-
-PrecompiledRepository.o:
+# Do not leave an invalid generated file if the precompiler fails.
+$(OUTPUTFILENAME): $(NAVAJO_PRECOMPILER_EXEC) $(shell find exampleRepository -type f)
 	@echo Generate Cpp files from HTML repository
-	@rm -f $(OUTPUTFILENAME)
-	@find . \( -name "*~" -o -name "*.old" -o -name "*.bak" \) -exec rm -f '{}' \;
-	$(NAVAJO_PRECOMPILER_EXEC) exampleRepository >> $(OUTPUTFILENAME) ; cd ..
-	$(CXX) -c PrecompiledRepository.cc -o $@ $(CXXFLAGS) $(CPPFLAGS) $(DEFS)
+	@$(NAVAJO_PRECOMPILER_EXEC) exampleRepository > "$@.tmp" && mv "$@.tmp" "$@" || { rm -f "$@.tmp"; exit 1; }
 
-$(EXAMPLE_NAME): $(EXAMPLE_OBJS) $(LIB_STATIC_NAME)
-	rm -f $@
-	$(LD) $(LDFLAGS) -o $@ $(EXAMPLE_OBJS) $(LIB_STATIC_NAME) $(LIBS) 
+PrecompiledRepository.o: $(OUTPUTFILENAME)
+
+$(EXAMPLE_NAME): $(EXAMPLE_OBJS) | check-deps
+	$(CXX) $(LDFLAGS) -o $@ $(EXAMPLE_OBJS) $(NAVAJO_LINK) $(NAVAJO_LIBS) $(NAVAJO_EXTRA_LIBS) $(LDLIBS) -pthread
 
 clean:
-	@rm -f $(OUTPUTFILENAME) 
-	@for i in $(EXAMPLE_OBJS); do  rm -f $$i ; done
-
-
-
-
-
+	rm -f $(EXAMPLE_NAME) $(EXAMPLE_OBJS) $(OUTPUTFILENAME) $(OUTPUTFILENAME).tmp
 

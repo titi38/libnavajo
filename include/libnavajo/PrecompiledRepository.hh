@@ -37,6 +37,7 @@ class PrecompiledRepository : public WebRepository
     static std::string location; 
     
   public:
+    /// Mount embedded resources under the specified alias.
     PrecompiledRepository(const std::string& l="")
     { 
       location=l;
@@ -47,6 +48,7 @@ class PrecompiledRepository : public WebRepository
     };
     virtual ~PrecompiledRepository() { indexMap.clear(); };
     
+    /// Populate the resource index from generated code.
     static void initIndexMap();
 
    /**

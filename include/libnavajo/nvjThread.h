@@ -22,6 +22,7 @@ extern "C"
   #include "pthread.h"
 }
 
+/// Declare the local buffer used by STRERROR.
 #define STRERROR_BUF    char strerror_buf[256]
 
 #ifdef WIN32
@@ -29,6 +30,7 @@ extern "C"
 
 #else
 
+/// Format a thread error in the local buffer.
 #define STRERROR(en) (                                                      \
     strerror_r(en, strerror_buf, sizeof strerror_buf) == 0                  \
         ? strerror_buf : "Unknown error"                                    \
@@ -40,6 +42,7 @@ extern "C"
 
 /***********************************************************************/
 
+/// Start a worker with the requested stack size and join policy.
 inline void create_thread(pthread_t *thread_p,
 	 	void *(* thread_rtn)(void *), void *data_p, bool joinable=true, size_t stackSize=512*1024 /* Redhat default size is 2*1024*1024 */ )
 {
@@ -77,6 +80,7 @@ inline void create_thread(pthread_t *thread_p,
 *  thread.
 */
  
+/// Request cancellation of a worker.
 inline void cancel_thread(pthread_t thread)
 {
 	int		rc;		    /* Return code (error number)	 */
@@ -97,6 +101,7 @@ inline void cancel_thread(pthread_t thread)
  *  terminate.
  */
  
+/// Join a worker and report any error.
 inline void wait_for_thread(pthread_t thread)
 {
     int             rc;                 /* Return code (error number)        */
@@ -111,6 +116,7 @@ inline void wait_for_thread(pthread_t thread)
 
 /***********************************************************************/
 
+/// Enable cancellation in the current thread.
 inline void cancelstate_thread(void)
 {
 	  int             rc;                 /* Return code (error number)        */
@@ -129,12 +135,16 @@ inline void cancelstate_thread(void)
 
 struct cancelArg
 {
+	/// Thread selected for cancellation.
 	pthread_t *p;  // pthread to kill
+	/// Whole seconds before cancellation.
 	unsigned  s;   // second
+	/// Fractional delay in nanoseconds.
 	unsigned  ns;  // nanosecond
 };
 
 #ifndef WIN32
+/// Schedule cancellation after the supplied interval.
 inline void *thread_timeout_scheduler(void *arg)
 {
 	cancelstate_thread();

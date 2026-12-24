@@ -22,6 +22,7 @@
 
 #include "libnavajo/HttpSession.hh"
 
+/** @brief Application response including content, status, headers and cookies. */
 class HttpResponse
 {
   unsigned char *responseContent;
@@ -41,6 +42,7 @@ class HttpResponse
   static std::map<unsigned, const char*> httpReturnCodes;
 
   public:
+    /// Initialize an empty response with its MIME type.
     HttpResponse(const std::string mime="") : responseContent (NULL), responseContentLength (0), zippedFile (false), mimeType(mime), forwardToUrl(""), cors(false), corsCred(false), corsDomain(""),
                                         httpReturnCode(unsetHttpReturnCodeMessage), httpReturnCodeMessage("Unspecified"), httpSpecificHeaders("")
     {
@@ -72,7 +74,6 @@ class HttpResponse
     * Returns the response body of the HTTP method 
     * @param content: The content's buffer
     * @param length: The content's length
-    * @param cookies: The cookies entries
     * @param zip: set to true if the content is compressed (else: false)
     */    
     inline void getContent(unsigned char **content, size_t *length, bool *zip) const
@@ -205,6 +206,7 @@ class HttpResponse
     * allow Cross Site Request
     * @param cors: enabled or not
     * @param cred: enabled credentials or not
+    * @param domain Allowed origin.
     */
     void setCORS(bool cors=true, bool cred=false, std::string domain="*")
     {
@@ -222,11 +224,13 @@ class HttpResponse
       return cors;
     }
     
+    /// Check whether cross-origin credentials are enabled.
     bool isCORSwithCredentials()
     {
       return corsCred;
     }
     
+    /// Return the configured allowed origin.
     std::string& getCORSdomain()
     {
       return corsDomain;
@@ -278,7 +282,6 @@ class HttpResponse
     /************************************************************************/
     /**
     * initialize standart Http Return Codes
-    * @param value: the http return code
     */
     void initializeHttpReturnCode() const
     {
@@ -358,18 +361,21 @@ class HttpResponse
 
     }
 
+    /// Append one custom header line from a C string.
     void addSpecificHeader(const char* header)
     {
         httpSpecificHeaders += header;
         httpSpecificHeaders += "\r\n";
     }
 
+    /// Append one custom header line from a string.
     void addSpecificHeader(const std::string& header)
     {
         httpSpecificHeaders += header;
         httpSpecificHeaders += "\r\n";
     }
 
+    /// Return serialized custom header lines.
     std::string getSpecificHeaders() const
     {
         return httpSpecificHeaders;
