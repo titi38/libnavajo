@@ -44,8 +44,8 @@ Use application/octet-stream so the body is not interpreted as form data.
 
 `make test` launches a separate process on a temporary local port, verifies
 the certificate and protocol versions, checks Alt-Svc, compares a 256 KiB
-binary echo, checks 405 and 404 responses and stops the server. It fails if
-curl cannot use HTTP/3. It does not install certificates into any trust store.
+binary echo, checks 405 and 404 responses and stops the server. If curl lacks HTTP/3, the test stops. You can still
+[check the QUIC handshake with OpenSSL](../../HTTP3-ALPHA.md#if-curl-has-no-http3-support). It does not install certificates into any trust store.
 
 ## Browser demo
 

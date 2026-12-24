@@ -1,6 +1,6 @@
-# Experimental HTTP/2 frontend (alpha 3)
+# HTTP/2 with libNavajo 2.3.0-alpha.1
 
-Based on libNavajo 2.0.1. This is a development branch candidate, not an upstream release or a production-ready performance claim. Version and package release are intentionally unchanged.
+Enable HTTP/2 over TLS for existing repositories with nghttp2 1.41+ and OpenSSL 1.1.1+. The benchmark labels below refer to earlier HTTP/2 prototypes. For a side-by-side comparison with QUIC, see the [HTTP/3 guide](HTTP3-ALPHA.md).
 
 ## Build and activate
 
@@ -36,9 +36,9 @@ The included test uses a short-lived generated certificate and loopback requests
 - Request/response handlers execute serially within one connection worker, although multiple HTTP/2 streams are supported and responses can be multiplexed by nghttp2. No claim is made that slow dynamic handlers execute concurrently or that HTTP/2 is faster in this initial implementation.
 - Conservative limits for this alpha: 16 active streams per connection, 16 KiB decompressed header list per request, 96 fields, 8 MiB aggregate queued request body bytes (also subject to the existing per-request body limit), 16 MiB aggregate captured response bytes. Memory allocation overhead and temporary copies in the legacy handler are additional. A response exceeding the capture budget gets a 503. These are intentionally narrower than the normal HTTP/1.1 limits.
 - Some legal repeated HTTP fields, request trailers, CONNECT and extended CONNECT are not supported. HEAD uses the GET representation without transmitting its body. WebSockets continue via HTTP/1.1, and no extended CONNECT capability is advertised.
-- Configurations requiring bearer or client-certificate authentication do not advertise HTTP/2 in alpha 3; they retain existing HTTP/1.1 behavior. This is deliberate until those paths have dedicated interoperability and policy tests. Basic authentication is evaluated per stream.
+- Configurations requiring bearer or client-certificate authentication do not advertise HTTP/2 in this build; they retain existing HTTP/1.1 behavior. This is deliberate until those paths have dedicated interoperability and policy tests. Basic authentication is evaluated per stream.
 - Applications using the ordinary `HttpRequest`/`HttpResponse` interface are the target. Custom callbacks that write raw socket data directly must remain on HTTP/1.1.
-- Stream bodies and responses are buffered; long-lived/large streaming responses and uploads are not the target of alpha 3. No deployment on an internet-facing server is recommended before broader interoperability, load, sanitizers and resource-limit testing.
+- Stream bodies and responses are buffered; long-lived/large streaming responses and uploads are not the target of this build. No deployment on an internet-facing server is recommended before broader interoperability, load, sanitizers and resource-limit testing.
 
 ## Alpha 2: lower-copy transport
 

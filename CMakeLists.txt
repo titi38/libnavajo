@@ -5,7 +5,7 @@
 #         cmake -G Xcode .                                             #
 ###############             cmake version          #####################
 
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.8...3.10)
 
 ###############              Project name          #####################
 project(libnavajo)

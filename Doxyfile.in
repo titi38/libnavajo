@@ -44,7 +44,7 @@ PROJECT_NUMBER         = @LIBNAVAJO_DISPLAY_VERSION@
 # for a project that appears at the top of each page and should give viewer a
 # quick idea about the purpose of the project. Keep the description short.
 
-PROJECT_BRIEF          = "web server for static and dynamic pages developement in C++"
+PROJECT_BRIEF          = "Embedded C++ HTTP server with optional HTTP/2 and experimental HTTP/3 on localhost"
 
 # With the PROJECT_LOGO tag one can specify a logo or an icon that is included
 # in the documentation. The maximum height of the logo should not exceed 55
@@ -842,7 +842,7 @@ EXAMPLE_RECURSIVE      = NO
 # that contain images that are to be included in the documentation (see the
 # \image command).
 
-IMAGE_PATH             =
+IMAGE_PATH             = ./img
 
 # The INPUT_FILTER tag can be used to specify a program that doxygen should
 # invoke to filter for each input file. Doxygen will invoke the filter program
@@ -890,7 +890,7 @@ FILTER_SOURCE_PATTERNS =
 # (index.html). This can be useful if you have a project on for instance GitHub
 # and want to reuse the introduction page also for the doxygen output.
 
-INPUT += README.md
+INPUT += README.md HTTP2-ALPHA.md HTTP3-ALPHA.md EXAMPLES-BUILD.md
 USE_MDFILE_AS_MAINPAGE = README.md 
 
 #---------------------------------------------------------------------------

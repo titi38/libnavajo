@@ -1,119 +1,137 @@
-# libnavajo : Web Interfaces and REST APIs for C++ Projects #
+# libNavajo · Embedded HTTP server for C++
 
-**2.3.0-alpha.1** · [Experimental HTTP/3 on localhost](HTTP3-ALPHA.md) · [HTTP/2 guide](HTTP2-ALPHA.md)
+![libNavajo HTTP/3 over QUIC on localhost](img/http3.svg)
 
-See [VERSION](VERSION) for the numeric library version. Applications built against
-libnavajo 1.x must be rebuilt against the new headers and library. The default
-HTTP request body limit is 64 MiB and the default WebSocket message limit is
-16 MiB. Both limits are configurable through the public API.
+**New in 2.3.0-alpha.1 · Serve the same C++ endpoint over HTTP/1.1, HTTP/2 and HTTP/3.**
 
-### **Brief Description:**
+Try [example 7](https://github.com/titi38/libnavajo/tree/master/examples/7_http3).
+One `DynamicRepository` serves HTTPS on TCP and QUIC on UDP, both on port 8443.
+Switch protocols between requests and watch the same counter advance.
+The HTTP/3 preview runs on **127.0.0.1 only**.
 
-**Modern C++ implementation of an HTTP/1.x and HTTP/2 server**
+[HTTP/3 guide](HTTP3-ALPHA.md) · [HTTP/2 guide](HTTP2-ALPHA.md) · [Build the examples](EXAMPLES-BUILD.md) · [LGPL v3](https://github.com/titi38/libnavajo/blob/master/LICENSE)
 
-* **High-performance, multi-threaded HTTP server**: Efficient handling of requests with FIFO connection queue and thread pooling for optimal concurrency.  
-* **Simple and intuitive API**: Method-based structure that focuses on handling specific HTTP requests, making it easy to learn and integrate.  
-* **Built-in session management**: Automatically handles user sessions, simplifying state management for web applications.  
-* **Modular and reusable design**: Components can be reused across different parts of an application, promoting clean organization and maintainable code.  
-* **Type-safe headers and MIME type support**: Ensures robust and secure handling of HTTP headers and content types.
+## Try HTTP/3
 
-**Advanced Security and Protocol Support**:
+From the repository root, with CMake 3.13+, a C++11 compiler, Make, pkg-config,
+zlib, OpenSSL 3.5+ with QUIC server support, nghttp3 1.8+ and nghttp2 1.41+:
 
-* **Full SSL/TLS support**: Provides secure connections via HTTPS.  
-* **Client certificate authentication**: Supports mutual TLS (mTLS) for enhanced security.  
-* **PAM (Pluggable Authentication Module) integration**: Enables server-side authentication using system accounts.  
-* **HTTP authentication**: Built-in support for basic authentication mechanisms.
-
-**Feature-Rich Functionality**:
-
-* **WebSocket support (RFC 6455\)**: Full-duplex communication over WebSocket protocol, with or without TLS (`wss://`).  
-* **Multipart form data support**: Efficient handling of file uploads and form submissions via HTTP multipart requests.  
-* **Extensive logging system:** A set of classes for robust logging to standard output, syslog, and log files, with support for configurable log levels (DEBUG, INFO, WARNING, ERROR).  
-* **Ideal for developing high-performance REST APIs and web applications in C++**.
-
-### **Introduction**
-
-In today’s world, where speed, accessibility, and seamless deployment are key, **web interfaces** and **REST APIs** have become essential. Yet, integrating these technologies into C++ projects often feels like navigating a maze of complex architectures and dependencies.
-
-Enter **libnavajo**—a lightweight, high-performance C++ framework that lets you quickly build robust web servers and dynamic interfaces with minimal effort. Say goodbye to cumbersome middleware and intricate setups. With just a few lines of code, libnavajo empowers you to deploy secure HTTP/HTTPS servers, serve files, handle dynamic content, and implement authentication—all within your existing C++ applications.
-
-Whether you’re modernizing legacy software or building something entirely new, libnavajo offers a straightforward path to leveraging the latest web technologies directly in C++. Dive in and discover how this powerful framework can simplify your development process while ensuring top-notch performance.
-
-###  **1\. Concept and Implementation**
-
-#### **1.1 Introduction**
-
-There is undeniable value in developing web interfaces. Indeed, they are scalable, performant, and interactive. They do not impose any server load: part of the application logic and rendering is done by your browser. Moreover, they have a significant advantage: backward compatibility. Those who, like me, had to migrate Gtk2 interfaces to Gtk3, or more recently Qt4 to Qt5, will understand ;-)
-
-Web interfaces are multi-user, and they have reliable and mature authentication mechanisms. They are easily accessible\! No more configuring VNC, or users fighting over mouse control\! Today, they have become powerful, efficient, and even responsive design, meaning they can adapt their appearance depending on the device used (computer, tablet, smartphone…).
-
-It was with this in mind that I developed the libnavajo project. The idea was to offer C/C++ developers, the real ones ;-), a complete framework that includes a fast and efficient web server, with its web repositories, dynamically generated pages, and all the mechanisms to handle sessions, cookies, parameter passing (post and get), content compression, various mime types, keep-alive, SSL encryption (https), X509 authentication, etc… and the ability to generate dynamic content directly by accessing the application objects without any additional layer. Of course, nothing prevents the use of additional middleware (CORBA, web services, or others…).
-
-Since then, we have been using this framework regularly in our developments. It has been enriched and debugged over time. This development branch includes experimental transports. It has few dependencies and is relatively portable. It is distributed via GitHub under the LGPLv3 license.
-
-#### **1.2 Compilation and Installation**
-
-The packages `zlib-devel`, `openssl-devel`, `pam-devel`, `doxygen`, and `graphviz` must be installed to compile the libnavajo framework.
-
-Next, let's retrieve the source code:
-
-```bash
-$ git clone https://github.com/titi38/libnavajo.git
+```sh
+cmake -S . -B build-23 -DLIBNAVAJO_HTTP3=ON -DLIBNAVAJO_HTTP2=ON
+cmake --build build-23 --parallel
+cd examples/7_http3
+make
+./example 8443 --advertise
 ```
 
-Then, let's compile using the provided Makefile:
+Open a second terminal in `examples/7_http3`. Use a curl build with both
+`HTTP3` and `HTTP2` in the output of `curl -V`.
 
-```bash
-$ make`
+```sh
+for protocol in --http1.1 --http2 --http3-only
+do
+  curl -q --noproxy '*' "$protocol" --cacert .tls/cert.pem -fsS \
+    -w '  HTTP/%{http_version} %{http_code}\n' https://127.0.0.1:8443/api/info
+done
 ```
 
-Generate the Doxygen documentation:
+With a fresh server and no other requests, the result looks like this:
 
-```bash
-$ make docs
+```text
+{"http3":true,"http2":true,"request":1}  HTTP/1.1 200
+{"http3":true,"http2":true,"request":2}  HTTP/2 200
+{"http3":true,"http2":true,"request":3}  HTTP/3 200
 ```
 
-Compile the examples:
+The suffix shows the negotiated protocol. The JSON flags describe the build.
+`--http3-only` prevents a silent fallback to TCP. The browser demo at
+`https://127.0.0.1:8443/` can also show the protocol used by each fetch.
+Browsers may stay on HTTP/2 with a self-signed certificate.
 
-```bash
-$ make examples
+## Choose a transport
+
+| Transport | Build option | Application setup | Scope |
+| --- | --- | --- | --- |
+| HTTP/1.1 | Default | HTTP or HTTPS | Includes WebSocket upgrades and Bearer authentication |
+| HTTP/2 | `LIBNAVAJO_HTTP2=ON` | `setHttp2Enabled(true)` with TLS | Experimental, ALPN and multiplexed streams |
+| HTTP/3 | `LIBNAVAJO_HTTP3=ON` | `setHttp3LoopbackEnabled()` with TLS | Experimental, binds both TCP and UDP to IPv4 loopback |
+
+Register your pages once and choose the transport before `startService()`.
+Use HTTP/1.1 for Bearer or client-certificate authentication. Review the
+protocol guides for stream, buffering and authentication limits.
+
+## Embed a web interface
+
+libNavajo runs inside your C++ process. A dynamic page can read application
+state directly and return HTML, JSON or binary data. Serve static files from
+disk, embed assets with `navajoPrecompiler`, or combine both with API routes.
+The library also handles cookies, sessions, gzip, multipart uploads and logging.
+
+The default request body limit is 64 MiB and the default WebSocket message
+limit is 16 MiB. Both are configurable. The optional transports have additional
+limits. Rebuild consumers against the headers shipped with the library.
+
+## 1. Build and install
+
+### 1.1 Default build on Debian and Ubuntu
+
+The default build uses OpenSSL and zlib. Neither optional transport is required.
+The commands below use the CMake 3.13+ command line. With CMake 3.8–3.12,
+configure from an empty build directory using `cmake ..` and run `cmake --build .`.
+
+```sh
+sudo apt install build-essential cmake pkg-config libssl-dev zlib1g-dev
+git clone https://github.com/titi38/libnavajo.git
+cd libnavajo
+cmake -S . -B build
+cmake --build build --parallel
+make -C examples/1_basic NAVAJO_BUILD_DIR=../../build
+(cd examples/1_basic && ./example)
 ```
 
-Finally, install the framework:
+Open `http://localhost:8080/` and `http://localhost:8080/dynpage.html`.
+Stop the server with Ctrl+C. Build the documentation to enable `/docs/`.
 
-```bash
-$ sudo make install
+| Optional component | Additional packages or tools |
+| --- | --- |
+| HTTP/2 | `libnghttp2-dev` (1.41+) |
+| HTTP/3 | `libnghttp3-dev` (1.8+), OpenSSL 3.5+ with QUIC server APIs |
+| API reference | `doxygen`, `graphviz` |
+| Loopback tests | Python 3, OpenSSL CLI, curl with the requested protocols |
+
+Package versions vary by distribution release. Check them with
+`pkg-config --modversion openssl libnghttp2 libnghttp3` before building both transports.
+
+### 1.2 API reference and staged installation
+
+Install Doxygen and Graphviz before configuring the documentation target.
+From the repository root:
+
+```sh
+sudo apt install doxygen graphviz
+cmake -S . -B build
+cmake --build build --target doc
 ```
 
-Build Debian packages with `./dpkgBuild.sh`. The upstream version is read from
-`VERSION` and the packaging revision from `PACKAGE_RELEASE`.
+Open `docs/html/index.html`. To inspect a staged install with CMake 3.15+
+without changing system files, run:
 
-For RPM packages, configure the project first to generate the EL7, EL9 and
-EL10 spec files (for example `cmake -S . -B build`), then use the appropriate
-`build/packaging/libnavajo.el9.spec` with `rpmbuild`. Do not edit the generated
-spec files; their templates are in `rpmbuild/`.
-
-CMake derives the shared library SONAME major from `VERSION`, supplies the
-HTTP server version and generates the Doxygen configuration. To generate
-API documentation, run `cmake --build build --target doc` (requires Doxygen).
-When preparing a release, update `VERSION`, reset `PACKAGE_RELEASE` to `1`
-for a new upstream version, and add the historical changelog entries.
-
-Running an example file allows you to verify that everything is working:
-
-```bash
-$ cd examples/1_basic
-
-$ ./example
-[2015-05-07 06:57:49] >  WebServer: Service is starting!
-[2015-05-07 06:57:49] >  WebServer: Listening on port 8080  
-[2015-05-07 06:58:09] >  WebServer: Connection from IP: ::1
+```sh
+stage=$(mktemp -d)
+DESTDIR="$stage" cmake --install build --prefix /usr
+find "$stage/usr" -print
 ```
 
-At this point, you can connect to the server using your preferred browser by entering the URL:  
-`http://localhost:8080`,  
-`http://localhost:8080/dynpage.html`, or  
-`http://localhost:8080/docs/`.
+The staging tree contains headers, shared and static libraries and
+`navajoPrecompiler`. For a system installation use the installation prefix
+appropriate for your platform. The numeric version in `VERSION` determines
+the library version and SONAME major. The server and API reference include
+the prerelease suffix. Keep alpha builds separate from stable packages.
+
+For Debian package builds see `dpkgBuild.sh`. For RPM builds, CMake generates
+the spec files under `build/packaging/` from the templates in `rpmbuild/`.
+The packaging revision comes from `PACKAGE_RELEASE`. For an upstream release,
+update `VERSION`, reset the revision to 1 and record the changes in the changelog.
 
 ### **1.3 Log Management**
 
@@ -357,17 +375,17 @@ First, create an instance of the object:
 
 Then, add a resource directory, which will be recursively traversed through all its subdirectories:  
 ```C++
-myLocalRepo.addDirectory("/docs", "../docs/html");
+myLocalRepo.addDirectory("/docs", "../../docs/html");
 ```
 
-In our example program, `../docs/html` corresponds to the relative path to the project's Doxygen documentation, previously generated using the `make docs` command. The entire repository is attached to the `docs` folder located at the root of the web hierarchy.
+In our example program, `../../docs/html` corresponds to the relative path to the project's Doxygen documentation, previously generated using the `cmake --build build --target doc` command. The entire repository is attached to the `docs` folder located at the root of the web hierarchy.
 
 The repository can then be added to the repositories served by the server:  
 ```C++
 webServer->addRepository(&myLocalRepo);
 ```
 
-Accessing `http://myServer:8080/docs/` will refer to the file `../docs/html/index.html`.
+Accessing `http://myServer:8080/docs/` will refer to the file `../../docs/html/index.html`.
 
 *✍️ You can, of course, add multiple directories to serve through your `LocalRepository`.*
 
