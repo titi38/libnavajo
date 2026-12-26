@@ -1,6 +1,6 @@
 # Example 6 — Bearer authorization over HTTPS
 
-Apply the matching 2.3.0-alpha.1 Bearer patch and rebuild the shared library.
+Build the shared library from the same source tree as this example.
 This example uses HTTP/1.1 over TLS. The server uses the IPv4 listener with
 a 127.0.0.1/32 access list. Run it on a development machine only.
 

@@ -24,9 +24,9 @@ class MultipartPage : public DynamicPage {
 public:
     bool getPage(HttpRequest* q, HttpResponse* r) override {
         if (!q->isMultipartContent()) return false;
-        auto *file = q->getMPFDparser()->GetField("file");
-        if (!file || file->GetType() != MPFD::Field::FileType) return false;
-        std::ifstream in(file->GetTempFileName(), std::ios::binary);
+        auto *file = q->getUploadedFile("file");
+        if (!file) return false;
+        std::ifstream in(file->path(), std::ios::binary);
         if (!in) return false;
         r->setMimeType("application/octet-stream");
         return fromString(std::string(std::istreambuf_iterator<char>(in),

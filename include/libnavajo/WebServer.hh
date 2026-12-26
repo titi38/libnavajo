@@ -261,20 +261,15 @@ class WebServer
                                              int (*scopesCheckCallback) (const std::string& tokenDecoded, const std::string& resourceUrl, std::string& errDescr));
 
     /**
-    * Set the path to store uploaded files on disk. Used to set the MPFD function.
+    * Choose an existing directory for request-scoped temporary uploads.
     * @param pathdir: path to a writtable directory
     */   
     inline void setMutipartTempDirForFileUpload(const std::string& pathdir) { mutipartTempDirForFileUpload = pathdir; };
 
     /**
-    * Set the size of internal MPFD buffer.
-    * The buffer is used to store temporary information while parsing field
-    * names and other data that identified by any boundaries. In theory some
-    * bad man can give you lots of unboundered and eat all your memory. To 
-    * except this situation you should tell Parser maximum buffer size. 
-    * Note that file content is transferred directly to disk (of selected)
-    * without any buffering.
-    * @param max: the internal buffer size
+    * Bound each part header block and delimiter padding, in bytes.
+    * @param max Limit in bytes (default 20 KiB, capped at 256 KiB).
+    * Nonpositive values select the 256 KiB cap.
     */
     inline void setMutipartMaxCollectedDataLength(const long& max) { mutipartMaxCollectedDataLength = max; };    
     

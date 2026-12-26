@@ -14,20 +14,29 @@ project(libnavajo)
 # VERSION is the upstream version; PACKAGE_RELEASE is the packaging revision.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ABI_VERSION"
   "${CMAKE_CURRENT_SOURCE_DIR}/PACKAGE_RELEASE")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" LIBNAVAJO_VERSION)
 string(STRIP "${LIBNAVAJO_VERSION}" LIBNAVAJO_VERSION)
 if(NOT LIBNAVAJO_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
   message(FATAL_ERROR "VERSION must contain major.minor.patch")
 endif()
-string(REGEX MATCH "^[0-9]+" LIBNAVAJO_MVERSION "${LIBNAVAJO_VERSION}")
+# The installed library has its own version. Its major controls the SONAME.
+# Changing the upstream release number must never change the ABI implicitly.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ABI_VERSION" LIBNAVAJO_ABI_VERSION)
+string(STRIP "${LIBNAVAJO_ABI_VERSION}" LIBNAVAJO_ABI_VERSION)
+if(NOT LIBNAVAJO_ABI_VERSION MATCHES "^[1-9][0-9]*[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$")
+  message(FATAL_ERROR "ABI_VERSION must contain major.minor.patch with a positive major")
+endif()
+string(REGEX MATCH "^[0-9]+" LIBNAVAJO_ABI_MAJOR "${LIBNAVAJO_ABI_VERSION}")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/PACKAGE_RELEASE" LIBNAVAJO_PACKAGE_RELEASE)
 string(STRIP "${LIBNAVAJO_PACKAGE_RELEASE}" LIBNAVAJO_PACKAGE_RELEASE)
 if(NOT LIBNAVAJO_PACKAGE_RELEASE MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "PACKAGE_RELEASE must contain a positive integer")
 endif()
-set(LIBNAVAJO_DISPLAY_VERSION "${LIBNAVAJO_VERSION}-alpha.1")
-message(STATUS "libNavajo ${LIBNAVAJO_DISPLAY_VERSION} (ABI ${LIBNAVAJO_MVERSION}, package release ${LIBNAVAJO_PACKAGE_RELEASE})")
+set(LIBNAVAJO_DISPLAY_VERSION "${LIBNAVAJO_VERSION}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libnavajo-release.txt" "${LIBNAVAJO_DISPLAY_VERSION}\n")
+message(STATUS "libNavajo ${LIBNAVAJO_DISPLAY_VERSION} (ABI ${LIBNAVAJO_ABI_MAJOR}, package release ${LIBNAVAJO_PACKAGE_RELEASE})")
 
 # Generate metadata outside the source templates (also for in-source builds).
 configure_file(Doxyfile.in "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile" @ONLY)
@@ -79,21 +88,6 @@ find_package(ZLIB REQUIRED)
 include_directories(${ZLIB_INCLUDE_DIRS})
 
 
-###############      library extension  #####################
-IF(${UNIX})
-  SET(LIBRARY_PROPERTIES ${LIBRARY_PROPERTIES}
-    SUFFIX ".so"
-    )
-ENDIF(${UNIX})
-
-IF(${APPLE})
-  SET(LIBRARY_PROPERTIES ${LIBRARY_PROPERTIES}
-    VERSION "${LIBNAVAJO_VERSION}"
-    SOVERSION "${LIBNAVAJO_MVERSION}"
-    SUFFIX ".dylib"
-    )
-ENDIF(${APPLE})
-
 ###############             Library files           #####################
 
 file(GLOB sources_lib
@@ -106,18 +100,10 @@ file(GLOB sources_lib
   ${PROJECT_SOURCE_DIR}/src/Http2.cc
   ${PROJECT_SOURCE_DIR}/src/Http3.cc
   ${PROJECT_SOURCE_DIR}/src/WebSocketClient.cc
-  ${PROJECT_SOURCE_DIR}/src/MPFDParser/Parser.cc
-  ${PROJECT_SOURCE_DIR}/src/MPFDParser/Field.cc
-  ${PROJECT_SOURCE_DIR}/src/MPFDParser/Exception.cc
+  ${PROJECT_SOURCE_DIR}/src/Multipart.cc
   )
 
  file(GLOB headers_lib ${PROJECT_SOURCE_DIR}/include/libnavajo/* )
- file(GLOB mpfdHeaders_lib 
-		      ${PROJECT_SOURCE_DIR}/include/MPFDParser/Field.h 
-		      ${PROJECT_SOURCE_DIR}/include/MPFDParser/Exception.h 
-		      ${PROJECT_SOURCE_DIR}/include/MPFDParser/Parser.h
- )
-
 set(INSTALL_LIB_DIR lib CACHE PATH "Installation directory for libraries")
 
 ###############          Output directory          #####################
@@ -129,7 +115,9 @@ set(EXECUTABLE_OUTPUT_PATH "${CMAKE_BINARY_DIR}/bin")
 add_library(navajo SHARED ${sources_lib} ${headers_lib} )
 add_library(navajoStatic STATIC ${sources_lib} ${headers_lib} )
 
-set_target_properties (navajo PROPERTIES VERSION ${LIBNAVAJO_VERSION} SOVERSION ${LIBNAVAJO_MVERSION})
+set_target_properties(navajo PROPERTIES
+  VERSION "${LIBNAVAJO_ABI_VERSION}"
+  SOVERSION "${LIBNAVAJO_ABI_MAJOR}")
 set_target_properties(navajoStatic PROPERTIES OUTPUT_NAME navajo)
 
 include_directories (${PROJECT_SOURCE_DIR}/include)
@@ -154,7 +142,6 @@ endif()
 #install(TARGETS navajo DESTINATION lib)
 
 install(FILES ${headers_lib} DESTINATION include/libnavajo COMPONENT headers)
-install(FILES ${mpfdHeaders_lib} DESTINATION include/MPFDParser COMPONENT headers)
 install(TARGETS navajo LIBRARY DESTINATION lib COMPONENT libraries)
 
 install(TARGETS navajoStatic ARCHIVE DESTINATION lib LIBRARY DESTINATION lib COMPONENT libraries)

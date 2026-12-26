@@ -255,7 +255,7 @@ void WebServer::configureHttp2() {
     // experimental adapter must never change existing certificate or bearer policy.
     if (!http2Enabled) return;
     if (authPeerSsl || authBearerEnabled) {
-        NVJ_LOG->append(NVJ_INFO,"HTTP/2 alpha: retaining HTTP/1.1 for X509/Bearer authentication");
+        NVJ_LOG->append(NVJ_INFO,"HTTP/2: retaining HTTP/1.1 for X509/Bearer authentication");
         return;
     }
     if (SSL_CTX_set_min_proto_version(sslCtx,TLS1_2_VERSION) != 1 ||

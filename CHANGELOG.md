@@ -1,3 +1,10 @@
+## [2.4.0] - 2026-12-26
+
+- Replace MPFDParser with a native multipart reader. See MULTIPART.md for migration details.
+- Move to ABI 3 (libnavajo.so.3). Rebuild applications and plugins against the new headers.
+- Split Debian binaries into libnavajo3 and libnavajo-dev. The development package conflicts with the previous all-in-one package.
+- Keep HTTP/2 and HTTP/3 opt-in and experimental. HTTP/3 is limited to IPv4 loopback.
+
 ## [2.0.1] - Unreleased
 
 - Join the HTTP pool and listener before returning from stopService on a control thread.

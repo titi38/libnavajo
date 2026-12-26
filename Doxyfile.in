@@ -805,7 +805,7 @@ EXCLUDE_SYMLINKS       = NO
 # Note that the wildcards are matched against the file with absolute path, so to
 # exclude all test directories for example use the pattern */test/*
 
-EXCLUDE_PATTERNS       = *_avant_*.cc
+EXCLUDE_PATTERNS       = *_avant_*.cc */src/MultipartReader.hh
 
 # The EXCLUDE_SYMBOLS tag can be used to specify one or more symbol names
 # (namespaces, classes, functions, etc.) that should be excluded from the
@@ -890,7 +890,7 @@ FILTER_SOURCE_PATTERNS =
 # (index.html). This can be useful if you have a project on for instance GitHub
 # and want to reuse the introduction page also for the doxygen output.
 
-INPUT += README.md HTTP2-ALPHA.md HTTP3-ALPHA.md EXAMPLES-BUILD.md
+INPUT += README.md HTTP2-ALPHA.md HTTP3-ALPHA.md EXAMPLES-BUILD.md MULTIPART.md
 USE_MDFILE_AS_MAINPAGE = README.md 
 
 #---------------------------------------------------------------------------

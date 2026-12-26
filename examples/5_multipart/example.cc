@@ -21,6 +21,7 @@
 #include <cstdio>
 #include "libnavajo/libnavajo.hh"
 #include "libnavajo/LogStdOutput.hh"
+#include <fstream>
 
 #define UPLOAD_DIR "./upload"
 
@@ -76,12 +77,12 @@ class MyDynamicRepository : public DynamicRepository
           return fromString("Expected multipart/form-data", response);
         }
         // Dropzone sends one file per POST. Publish only complete copies.
-        MPFD::Field *field = request->getMPFDparser()->GetField("file");
-        if (!field || field->GetType() != MPFD::Field::FileType) {
+        const auto* field = request->getUploadedFile("file");
+        if (!field) {
           response->setHttpReturnCode(400);
           return fromString("Missing file field", response);
         }
-        const std::string name = field->GetFileName();
+        const std::string name = field->filename();
         if (name.empty() || name == "." || name == ".." ||
             name.find_first_of("/\\") != std::string::npos ||
             name.find('\0') != std::string::npos) {
@@ -92,7 +93,7 @@ class MyDynamicRepository : public DynamicRepository
         std::lock_guard<std::mutex> guard(uploadMutex);
         const std::string target = std::string(UPLOAD_DIR) + "/" + name;
         char staging[] = UPLOAD_DIR "/.pending-XXXXXX";
-        std::ifstream src(field->GetTempFileName(), std::ios::binary);
+        std::ifstream src(field->path(), std::ios::binary);
         int fd = src ? mkstemp(staging) : -1;
         FILE *dst = fd < 0 ? NULL : fdopen(fd, "wb");
         bool ok = dst != NULL;

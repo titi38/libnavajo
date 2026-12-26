@@ -11,7 +11,7 @@ can read application state directly, without a separate web server.
 
 ## What can you build?
 
-| Feature | How it works in 2.3.0-alpha.1 | Try it |
+| Feature | How it works in 2.4.0 | Try it |
 | --- | --- | --- |
 | Precompiled HTML | Bundle a complete frontend with `navajoPrecompiler` and serve it from the executable. | [Embedded assets](https://github.com/titi38/libnavajo/tree/master/examples/1_basic) |
 | HTTP/1.1 | Combine static files, dynamic pages and JSON APIs over HTTP or HTTPS. Enabled by default. | [Multipart uploads](https://github.com/titi38/libnavajo/tree/master/examples/5_multipart) |
@@ -19,6 +19,18 @@ can read application state directly, without a separate web server.
 | JWT authorization | Use Bearer callbacks to verify a signature, check expiry and enforce permissions per route. | [Two roles over HTTPS](https://github.com/titi38/libnavajo/tree/master/examples/6_authorization) |
 | HTTP/2 | Multiplex requests over a TLS connection with nghttp2. Experimental and opt-in. | [Enable HTTP/2](HTTP2-ALPHA.md) |
 | HTTP/3 | Serve the same routes over QUIC with OpenSSL and nghttp3. Experimental and limited to IPv4 loopback. | [Compare all three protocols](HTTP3-ALPHA.md) |
+
+## New in 2.4 · Native multipart uploads
+
+The [native C++11 reader](MULTIPART.md) handles file uploads and repeated
+fields without an external multipart parser. HTTP/1.1 streams file data to
+temporary storage. The optional HTTP/2 and HTTP/3 adapters buffer the body
+before dispatch. In a page callback, use `request->getUploadedFile("file")`
+for one file or `request->getUploadedFiles()` for all uploads.
+
+**Upgrading from 2.3** — Rebuild consumers against the new headers. The old
+MPFDParser symbols are gone. Review the [migration notes](MULTIPART.md#migration-and-abi)
+before replacing an installed library.
 
 ## From a directory to an embedded interface
 
@@ -110,14 +122,35 @@ find "$stage/usr" -print
 
 The staging tree contains headers, shared and static libraries and
 `navajoPrecompiler`. For a system installation use the installation prefix
-appropriate for your platform. The numeric version in `VERSION` determines
-the library version and SONAME major. The server and API reference include
-the prerelease suffix. Keep alpha builds separate from stable packages.
+appropriate for your platform. The release number in `VERSION` identifies the software.
+The server and API reference use the same release number. `ABI_VERSION`
+independently controls the shared library filename and its major controls
+the SONAME. Release 2.4.0 uses ABI 3.0.0 (`libnavajo.so.3`).
 
 For Debian package builds see `dpkgBuild.sh`. For RPM builds, CMake generates
 the spec files under `build/packaging/` from the templates in `rpmbuild/`.
 The packaging revision comes from `PACKAGE_RELEASE`. For an upstream release,
 update `VERSION`, reset the revision to 1 and record the changes in the changelog.
+
+### Local Debian packages and runtime coexistence
+
+Run `./dpkgBuild.sh` on a native Debian/Ubuntu build host with CMake 3.15+,
+a C++ compiler, dpkg-dev, OpenSSL and zlib development files. The script accepts
+the same optional transport flags as CMake. It uses dpkg-shlibdeps with the
+host's package database. The script produces two local binary packages.
+
+- `libnavajo3` contains the versioned shared object and SONAME link. Install
+  this package alone to retain the old all-in-one `libnavajo` package and its
+  ABI 2 library. Check the planned transaction with `apt -s install ./...deb`.
+- `libnavajo-dev` contains the headers, linker symlink, static library and
+  navajoPrecompiler. It conflicts with the old all-in-one package. Installing
+  it can remove ABI 2. Use a separate build host, a container or a staged
+  prefix until all clients and plugins have migrated.
+
+Both Debian packages use version `2.4.0-1`. Rebuild clients against matching headers and inspect their
+NEEDED entries with `readelf -d`. Check the actual running processes after
+restarting them before retiring ABI 2. These packages are for local testing.
+Archive submission still needs Debian source packaging and license review.
 
 ### **1.3 Log Management**
 

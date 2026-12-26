@@ -1,4 +1,4 @@
-# 7 · HTTP/3 over QUIC — libNavajo 2.3.0-alpha.1
+# 7 · HTTP/3 over QUIC — libNavajo 2.4.0
 
 This local example shares one DynamicRepository between UDP (HTTP/3) and TCP
 (HTTP/1.1 and optional HTTP/2). No external JavaScript, npm package, precompiler
@@ -60,5 +60,5 @@ if timing information is unavailable. Use curl with --http3-only for a definitiv
 The test-only certificate expires after seven days. Run `make cert` to refresh it
 near expiry. Keep .tls/server.pem private. Only .tls/cert.pem is public.
 The example serves explicit routes, never the directory containing the key.
-The alpha binds both transports to 127.0.0.1, with eight QUIC peers and at most
+The example binds both transports to 127.0.0.1, with eight QUIC peers and at most
 16 requests per QUIC connection. See ../../HTTP3-ALPHA.md for the other limits.

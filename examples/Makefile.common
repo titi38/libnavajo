@@ -8,7 +8,7 @@ PKG_CONFIG ?= pkg-config
 NAVAJO_PACKAGES := openssl zlib $(EXTRA_PACKAGES)
 NAVAJO_CFLAGS = $(shell $(PKG_CONFIG) --cflags $(NAVAJO_PACKAGES))
 NAVAJO_LIBS = $(shell $(PKG_CONFIG) --libs $(NAVAJO_PACKAGES))
-NAVAJO_CPPFLAGS := -I. -I../../include -I../../include/MPFDParser
+NAVAJO_CPPFLAGS := -I. -I../../include
 NAVAJO_PLATFORM := $(if $(filter Linux,$(shell uname)),-DLINUX,$(if $(filter Darwin,$(shell uname)),-D__darwin__))
 NAVAJO_LINK := -L$(NAVAJO_LIB_DIR) -Wl,-rpath,$(abspath $(NAVAJO_LIB_DIR)) -lnavajo
 # For static builds requiring extra dependency flags, pass NAVAJO_EXTRA_LIBS.

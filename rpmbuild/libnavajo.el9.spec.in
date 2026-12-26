@@ -1,4 +1,4 @@
-%global major @LIBNAVAJO_MVERSION@
+%global major @LIBNAVAJO_ABI_MAJOR@
 
 Name:           libnavajo
 Version:        @LIBNAVAJO_VERSION@
@@ -46,7 +46,6 @@ Development headers and libraries for building applications with libnavajo.
 
 %files devel
 %{_includedir}/libnavajo/
-%{_includedir}/MPFDParser/
 %{_libdir}/libnavajo.so
 %{_libdir}/libnavajo.a
 

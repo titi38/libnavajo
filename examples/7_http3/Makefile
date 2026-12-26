@@ -1,4 +1,4 @@
-# Build against the matching 2.3.0-alpha.1 tree, without an installed copy.
+# Build against the matching 2.4.0 tree, without an installed copy.
 NAVAJO_BUILD_DIR ?= ../../build-23
 LIBDIR := $(abspath $(NAVAJO_BUILD_DIR)/lib)
 PORT ?= 8443

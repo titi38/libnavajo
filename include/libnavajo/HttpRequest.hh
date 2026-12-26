@@ -27,7 +27,7 @@
 #include "libnavajo/IpAddress.hh"
 #include "HttpSession.hh"
 
-#include "MPFDParser/Parser.h"
+#include "Multipart.hh"
 
 //****************************************************************************
 
@@ -81,7 +81,7 @@ class HttpRequest
   HttpRequestParametersMap parameters;
   HttpRequestHeadersMap extraHeaders;
   std::string sessionId;
-  MPFD::Parser *mutipartContentParser;
+  navajo::MultipartForm *multipartForm;
   const char *mimeType;
   std::vector<uint8_t> *payload;
 
@@ -458,11 +458,11 @@ class HttpRequest
     * @param client Transport metadata.
     * @param mimeType Request content type.
     * @param payload Optional binary body.
-    * @param parser Optional multipart parser.
+    * @param parser Optional request-owned multipart form.
     */         
     HttpRequest(const HttpRequestMethod type, const char *url, const char *params, const char *cookies,
                 HttpRequestHeadersMap& hMap, const char *origin, const std::string &username, ClientSockData *client,
-                const char* mimeType, std::vector<uint8_t>* payload=NULL, MPFD::Parser *parser=NULL)
+                const char* mimeType, std::vector<uint8_t>* payload=NULL, navajo::MultipartForm *parser=NULL)
     {
       this->httpMethod = type;
       this->url = url;
@@ -471,7 +471,7 @@ class HttpRequest
       this->clientSockData=client;
       this->mimeType=mimeType ;
       this->payload=payload ;
-      this->mutipartContentParser=parser;
+      this->multipartForm=parser;
       this->extraHeaders = hMap;
 
       setParams( params );
@@ -486,14 +486,24 @@ class HttpRequest
     * is there a multipart content in the request ?    
     * @return true or false
     */    
-    inline bool isMultipartContent() const { return mutipartContentParser != NULL; };
+    inline bool isMultipartContent() const { return multipartForm != NULL; };
     
     /**********************************************************************/
-    /**
-    * get the MPFD parser   
-    * @return a pointer to the MPFDparser instance
-    */    
-    inline MPFD::Parser *getMPFDparser() { return mutipartContentParser; };
+    /// Parsed fields, valid only during the request callback.
+    const navajo::MultipartForm* getMultipart() const { return multipartForm; }
+
+    /// All file parts in arrival order, including repeated names.
+    navajo::MultipartForm::Parts getUploadedFiles() const {
+      return multipartForm ? multipartForm->parts(true) : navajo::MultipartForm::Parts();
+    }
+
+    /// First upload for a form field, or nullptr if absent.
+    const navajo::MultipartPart* getUploadedFile(const std::string& name) const {
+      return multipartForm ? multipartForm->find(name, true) : nullptr;
+    }
+
+    /// Compatibility accessor for existing read-only form consumers.
+    MPFD::Parser* getMPFDparser() { return multipartForm; }
 
     /**********************************************************************/
     /**

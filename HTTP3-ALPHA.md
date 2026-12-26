@@ -1,8 +1,8 @@
-# libNavajo 2.3.0-alpha.1 · HTTP/3 on localhost
+# libNavajo 2.4.0 · HTTP/3 on localhost
 
 ![HTTP/3 over QUIC](img/http3.svg)
 
-This is a development build. VERSION is numeric (2.3.0), while the server banner and Doxygen identify the alpha. Do not publish the numeric Debian or RPM packages as stable releases.
+HTTP/3 remains experimental in libNavajo 2.4.0. The optional QUIC listener is restricted to IPv4 loopback.
 
 ## See the same route over three protocols
 
@@ -82,7 +82,7 @@ server.stopService();
 
 Enabling this mode binds **both TCP and UDP to 127.0.0.1**. The client must use that IP. The library leaves Alt-Svc advertisement to the application. For direct tests use curl --http3-only with a trusted certificate or --cacert and a certificate valid for 127.0.0.1. TCP still handles HTTP/1.1 and optional HTTP/2. If the UDP listener fails after startup the failure is logged and TCP can remain available. isHttp3Supported() indicates build capability only.
 
-## Scope of this alpha
+## HTTP/3 limitations in 2.4.0
 
 * One nonblocking UDP worker handles at most eight peers. A slow repository callback delays other QUIC requests. No performance claim is made.
 * Each connection retains at most 16 request streams over its lifetime and closes after 15 seconds of inactivity. Reconnect for additional requests. Responses remain allocated until teardown, up to 16 MiB per peer. Request bodies are buffered up to 8 MiB aggregate per peer and the application's per-request cap. Metadata and transport overhead are additional.

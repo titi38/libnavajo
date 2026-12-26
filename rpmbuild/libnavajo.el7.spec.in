@@ -1,7 +1,7 @@
 
 # rpmbuild -bb --clean --target x86_64 build/packaging/libnavajo.el7.spec
 
-%define major @LIBNAVAJO_MVERSION@
+%define major @LIBNAVAJO_ABI_MAJOR@
 %define updatemajor 0
 
 %define libname libnavajo
@@ -88,7 +88,8 @@ rm -rf %{buildroot}
 %files -n %{libname}
 %defattr(-,root,root)
 %{_libdir}/libnavajo.so
-%{_libdir}/libnavajo.so.%{major}*
+%{_libdir}/libnavajo.so.%{major}
+%{_libdir}/libnavajo.so.%{major}.*
 
 %files -n %{develname}
 %defattr(-,root,root)

@@ -56,7 +56,7 @@
 #include "libnavajo/htonll.h"
 #include "libnavajo/WebSocket.hh"
 
-#include "MPFDParser/Parser.h"
+#include "MultipartReader.hh"
 
 /// Default HTTP socket timeout in seconds.
 #define DEFAULT_HTTP_SERVER_SOCKET_TIMEOUT 3
@@ -571,9 +571,7 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/, HttpExc
   char mimeType[64]="\0";
 
   char *urlBuffer=NULL;
-  char *mutipartContent=NULL;
   size_t nbFileKeepAlive=KEEPALIVE_MAX_NB_QUERY;
-  MPFD::Parser *mutipartContentParser=NULL;
   char *requestParams=NULL;
   char *requestCookies=NULL;
   char *requestOrigin=NULL;
@@ -595,6 +593,10 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/, HttpExc
 
   do
   {
+    std::unique_ptr<navajo::MultipartReader> multipart;
+    navajo::MultipartForm* form = nullptr;
+    std::string multipartType;
+    bool contentTypeSeen = false;
     std::string bearer;
     bool authorizationSeen = false;
     bool forbidden = false;
@@ -624,8 +626,6 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/, HttpExc
     if (requestCookies != NULL) { free (requestCookies); requestCookies=NULL; };
     if (requestOrigin != NULL) { free (requestOrigin); requestOrigin=NULL; };
     if (webSocketClientKey != NULL) { free (webSocketClientKey); webSocketClientKey=NULL; };
-    if (mutipartContent != NULL) { free (mutipartContent); mutipartContent=NULL; };
-    if (mutipartContentParser != NULL) { delete mutipartContentParser; mutipartContentParser=NULL; };
     
     websocket=false;
     webSocketVersion=-1;
@@ -725,9 +725,16 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/, HttpExc
           continue;
         }
 
-        if (strncasecmp(bufLine+j, "Content-Type: ", 14) == 0)
+        if (strncasecmp(bufLine+j, "Content-Type:", 13) == 0)
         {
-          j+=14;
+          if (contentTypeSeen) {
+            const auto msg = getHttpHeader("400 Bad Request", 0, false);
+            sendResponse(msg.data(), msg.size());
+            goto FREE_RETURN_TRUE;
+          }
+          contentTypeSeen = true;
+          j += 13;
+          while (bufLine[j] == ' ' || bufLine[j] == '\t') ++j;
           char *start = bufLine + j , *end = NULL;
           size_t length = 0;
           if ( ( end = index( start, ';' ) ) != NULL )
@@ -740,12 +747,8 @@ bool WebServer::accept_request(ClientSockData* client, bool /*authSSL*/, HttpExc
 
           if ( strncasecmp( mimeType, "application/x-www-form-urlencoded", 33 ) == 0 )
             urlencodedForm = true;
-          else
-            if ( strncasecmp( mimeType, "multipart/form-data", 19 ) == 0 )
-            {
-              mutipartContent = ( char * ) malloc( ( strlen( bufLine + j ) + 1 ) * sizeof( char ) );
-              strcpy( mutipartContent, bufLine + j );
-            }
+          else if (strncasecmp(mimeType, "multipart/form-data", 19) == 0)
+            multipartType = start;
           continue;
         }
   
@@ -995,100 +998,87 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
     
     //*****************************
 
-    if (mutipartContent != NULL)
-    {
-      try
-      {
-        // Initialize MPFDParser
-        mutipartContentParser = new MPFD::Parser();
-        mutipartContentParser->SetUploadedFilesStorage(MPFD::Parser::StoreUploadedFilesInFilesystem);
-        mutipartContentParser->SetTempDirForFileUpload( mutipartTempDirForFileUpload );
-        mutipartContentParser->SetMaxCollectedDataLength( mutipartMaxCollectedDataLength );
-        mutipartContentParser->SetContentType( mutipartContent );
+    // Keep ownership local to this iteration, including early exits and keep-alive.
+    try {
+      if (!multipartType.empty()) {
+        if (websocket) throw navajo::MultipartReader::Error{400};
+        multipart.reset(new navajo::MultipartReader(multipartType, mutipartTempDirForFileUpload,
+                                                   mutipartMaxCollectedDataLength));
       }
-      catch (const MPFD::Exception& e)
+
+      // Read request content
+      if (requestContentLength && exchange && !urlencodedForm && !multipart &&
+          exchange->takeBody(payload,requestContentLength))
       {
-        NVJ_LOG->append(NVJ_DEBUG, "WebServer::accept_request -  MPFD::Exception: "+ e.GetError() );
-        delete mutipartContentParser;
-        mutipartContentParser = NULL;
+        // The completed H2 DATA buffer is now the HttpRequest payload. Avoid
+        // copying through the temporary read buffer and reallocating a vector.
       }
-    }
-
-    // Read request content
-    if (requestContentLength && exchange && !urlencodedForm && !mutipartContentParser &&
-        exchange->takeBody(payload,requestContentLength))
-    {
-      // The completed H2 DATA buffer is now the HttpRequest payload. Avoid
-      // copying through the temporary read buffer and reallocating a vector.
-    }
-    else if ( requestContentLength )
-    {
-      size_t datalen = 0;
-
-      while ( datalen < requestContentLength )
+      else if ( requestContentLength )
       {
-        char buffer[BUFSIZE];
-        size_t requestedLength = ( requestContentLength-datalen > BUFSIZE) ? BUFSIZE : requestContentLength-datalen;
+        size_t datalen = 0;
 
-        if (exchange)
-          bufLineLen=exchange->read(buffer, requestedLength);
-        else if (sslEnabled)
+        while ( datalen < requestContentLength )
         {
-          // Request bodies are binary; BIO_read does not append a NUL byte.
-          bufLineLen=BIO_read(client->bio, buffer, static_cast<int>(requestedLength));
-        }
-        else
-          bufLineLen=recvBytes(client->socketId, buffer, requestedLength);
+          char buffer[BUFSIZE];
+          size_t requestedLength = ( requestContentLength-datalen > BUFSIZE) ? BUFSIZE : requestContentLength-datalen;
 
-        if (bufLineLen <= 0 || static_cast<size_t>(bufLineLen) > requestedLength)
-          goto FREE_RETURN_TRUE;
+          if (exchange)
+            bufLineLen=exchange->read(buffer, requestedLength);
+          else if (sslEnabled)
+          {
+            // Request bodies are binary; BIO_read does not append a NUL byte.
+            bufLineLen=BIO_read(client->bio, buffer, static_cast<int>(requestedLength));
+          }
+          else
+            bufLineLen=recvBytes(client->socketId, buffer, requestedLength);
 
-        if ( urlencodedForm )
-        {
-          char* next = static_cast<char*>(realloc(requestParams, datalen + bufLineLen + 1));
-          if (next == NULL)
+          if (bufLineLen <= 0 || static_cast<size_t>(bufLineLen) > requestedLength)
             goto FREE_RETURN_TRUE;
-          requestParams = next;
-          memcpy(requestParams + datalen, buffer, bufLineLen);
-          *(requestParams + datalen + bufLineLen)='\0';
-        }
-        else
-        {
-          if ( mutipartContentParser != NULL && bufLineLen )
-            try
-            {
-              mutipartContentParser->AcceptSomeData( buffer, bufLineLen );
-            }
-            catch ( const MPFD::Exception& e )
-            {
-              NVJ_LOG->append( NVJ_DEBUG, "WebServer::accept_request -  MPFD::Exception: " + e.GetError() );
+
+          if ( urlencodedForm )
+          {
+            char* next = static_cast<char*>(realloc(requestParams, datalen + bufLineLen + 1));
+            if (next == NULL)
               goto FREE_RETURN_TRUE;
-            }
-            catch (const std::exception&)
-            {
-              goto FREE_RETURN_TRUE;
-            }
+            requestParams = next;
+            memcpy(requestParams + datalen, buffer, bufLineLen);
+            *(requestParams + datalen + bufLineLen)='\0';
+          }
           else
           {
-            try
+            if (multipart)
+              multipart->feed(buffer, static_cast<size_t>(bufLineLen));
+            else
             {
-              // Allocate only for bytes actually received, not the announced size.
-              payload.resize(datalen + bufLineLen);
+              try
+              {
+                // Allocate only for bytes actually received, not the announced size.
+                payload.resize(datalen + bufLineLen);
+              }
+              catch (const std::exception&)
+              {
+                goto FREE_RETURN_TRUE;
+              }
+              memcpy(&payload[datalen], buffer, bufLineLen);
             }
-            catch (const std::exception&)
-            {
-              goto FREE_RETURN_TRUE;
-            }
-            memcpy(&payload[datalen], buffer, bufLineLen);
           }
-        }
 
-        datalen+=bufLineLen;
-      };
+          datalen+=bufLineLen;
+        };
+      }
+
+      // Do not dispatch a form until the closing delimiter has been verified.
+      if (multipart) form = multipart->finish();
+    } catch (const navajo::MultipartReader::Error& e) {
+      const auto msg = getHttpHeader(e.status == 413 ? "413 Payload Too Large" :
+                                    e.status == 400 ? "400 Bad Request" :
+                                                      "500 Internal Server Error", 0, false);
+      sendResponse(msg.data(), msg.size());
+      goto FREE_RETURN_TRUE;
+    } catch (const std::exception&) {
+      goto FREE_RETURN_TRUE;
     }
 
-
-      
     /* *************************
     /  * processing WebSockets *
     /  *************************/
@@ -1110,7 +1100,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
         if (! sendResponse((const void*) header.c_str(), header.length()) )
           goto FREE_RETURN_TRUE;
 
-        HttpRequest* request=new HttpRequest(requestMethod, urlBuffer, requestParams, requestCookies, requestExtraHeaders, requestOrigin, username, client, mimeType, &payload, mutipartContentParser);
+        HttpRequest* request=new HttpRequest(requestMethod, urlBuffer, requestParams, requestCookies, requestExtraHeaders, requestOrigin, username, client, mimeType, &payload, form);
 
         // The endpoint may synchronously close or transfer the descriptor.
         untrack(client->socketId);
@@ -1121,8 +1111,6 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
         if (requestCookies != NULL) free (requestCookies);
         if (requestOrigin != NULL) free (requestOrigin);
         if (webSocketClientKey != NULL) free (webSocketClientKey);
-        if (mutipartContent != NULL) free (mutipartContent);
-        if (mutipartContentParser != NULL) delete mutipartContentParser;
         return false;
       }
       else
@@ -1146,7 +1134,7 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
     int sizeZip=0;
     bool zippedFile=false;
 
-    HttpRequest request(requestMethod, urlBuffer, requestParams, requestCookies, requestExtraHeaders, requestOrigin, username, client, mimeType, &payload, mutipartContentParser);
+    HttpRequest request(requestMethod, urlBuffer, requestParams, requestCookies, requestExtraHeaders, requestOrigin, username, client, mimeType, &payload, form);
 
     const char *mime=get_mime_type(urlBuffer); 
     std::string mimeStr; if (mime != NULL) mimeStr=mime;
@@ -1330,8 +1318,6 @@ if (requestMethod == GET_METHOD && !requestContentLength && !websocket &&
   if (requestCookies != NULL) free (requestCookies);
   if (requestOrigin != NULL) free (requestOrigin);
   if (webSocketClientKey != NULL) free (webSocketClientKey);
-  if (mutipartContent != NULL) free (mutipartContent);
-  if (mutipartContentParser != NULL) delete mutipartContentParser;
 
   if (!exchange) clearRecvBuffer(client->socketId);
 

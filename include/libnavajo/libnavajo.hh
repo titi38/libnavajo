@@ -1,3 +1,4 @@
+#include "libnavajo/Multipart.hh"
 #include "libnavajo/LogRecorder.hh"
 #include "libnavajo/WebServer.hh"
 #include "libnavajo/PrecompiledRepository.hh"
